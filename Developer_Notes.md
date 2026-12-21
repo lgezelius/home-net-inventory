@@ -14,9 +14,9 @@ Create a virtual environment named .venv.
 
     python3 -m venv .venv
     source .venv/bin/activate
-    pip install -U pip
-    pip install -e .
-    pip install jinja2
+    make sync
+
+`make sync` installs the exact library versions from requirements-dev.txt, plus the app itself in editable mode. It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`).
 
 Confirm that the bottom status bar shows that the virtual environment with the correct version is displayed when editing a Python file.
 
@@ -53,14 +53,26 @@ Or run and view the coverage report in a browser.
 
 ## Make
 
-The pyproject.toml engines optional dependencies for development / CI.
+    make test       # run the tests
+    make cov        # coverage summary in the shell
+    make cov-html   # coverage report in htmlcov/
 
-- Developers / CI
+## Dependencies and upgrades
 
-        pip install -e '.[dev]'
-        make test
-        make cov
+Library versions are pinned in two lock files, both generated from pyproject.toml for Python 3.14 (the Docker image's version):
 
-- Production / Docker
+- requirements.txt: runtime libraries. The Docker image installs exactly these.
+- requirements-dev.txt: the same versions, plus test tools. `make sync` installs these into .venv.
 
-        pip install .
+Don't edit the lock files by hand.
+
+To upgrade everything to the latest versions:
+
+    make upgrade    # updates both lock files and syncs .venv
+    make test
+    git add requirements*.txt && git commit -m "Upgrade dependencies"
+    git push
+
+Then run `./update` on the VM. The container is rebuilt with the same versions you tested.
+
+If you add or change a dependency in pyproject.toml, run `make lock` (or `make upgrade`) and commit the lock files with it.

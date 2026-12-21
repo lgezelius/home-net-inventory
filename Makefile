@@ -1,6 +1,6 @@
 
 
-.PHONY: test cov cov-html
+.PHONY: test cov cov-html lock upgrade sync
 
 # Run the full test suite
 
@@ -17,3 +17,28 @@ cov:
 cov-html:
 	pytest -q --cov=app --cov-report=html
 	@echo "Open htmlcov/index.html"
+
+# Dependency lock files (requirements.txt for prod, requirements-dev.txt for dev).
+# Both are resolved for Python 3.14, the version the Docker image uses.
+
+PY_VERSION := 3.14
+COMPILE := uv pip compile pyproject.toml --universal --python-version $(PY_VERSION) -q
+
+# Re-resolve the lock files after editing pyproject.toml, keeping current versions where possible
+
+lock:
+	$(COMPILE) -o requirements.txt
+	$(COMPILE) --extra dev -c requirements.txt -o requirements-dev.txt
+
+# Upgrade every library to its latest version, then install the result into .venv
+
+upgrade:
+	$(COMPILE) --upgrade -o requirements.txt
+	$(COMPILE) --extra dev -c requirements.txt --upgrade -o requirements-dev.txt
+	$(MAKE) sync
+
+# Make .venv match requirements-dev.txt exactly, plus the app in editable mode
+
+sync:
+	uv pip sync --python .venv/bin/python requirements-dev.txt
+	uv pip install --python .venv/bin/python --no-deps -e .
