@@ -14,7 +14,9 @@ class Device(Base):
     friendly_name: Mapped[str | None] = mapped_column(String, nullable=True)  # user-friendly name (e.g., "Dawn's Study Speaker")
     display_name: Mapped[str | None] = mapped_column(String, nullable=True)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    # Set explicitly by the scanner when the device is seen. No onupdate: other row changes
+    # (e.g. data cleanups) must not make a device look recently seen.
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Last-known mDNS identity/type signals (best-effort, derived during scans).
     # These are stored on Device (not Observation) to avoid duplicating large blobs per scan.

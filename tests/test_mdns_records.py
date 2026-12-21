@@ -89,3 +89,32 @@ def test_hardware_ids_and_stable_instances():
     ], NOW)
     assert [h["value"] for h in mr.hardware_ids(entries)] == ["26:CA:25:20:FA:21", "00008140-00186C6A1198801C"]
     assert mr.stable_instances(entries) == ["iMac._airplay._tcp.local.", "iMac._raop._tcp.local."]
+
+
+def test_startup_compaction_does_not_change_last_seen(tmp_path):
+    from sqlalchemy import select
+    from app.db import make_engine, make_sessionmaker, Base
+    from app.main import _compact_legacy_mdns_records
+    from app.models import Device
+
+    engine = make_engine(f"sqlite+pysqlite:///{tmp_path / 'inv.db'}")
+    try:
+        Base.metadata.create_all(engine)
+        SessionLocal = make_sessionmaker(engine)
+        seen = datetime(2026, 1, 14, 22, 26, 5, 123456, tzinfo=timezone.utc)
+        with SessionLocal() as db:
+            db.add(Device(mac="F2:57:B8:FA:4C:6F", first_seen=seen, last_seen=seen, mdns_srv=[
+                {"instance": "Kitchen-iPad._companion-link._tcp.local.",
+                 "service_type": "_companion-link._tcp.local.", "target": "Kitchen-iPad", "port": p}
+                for p in (1, 2, 3)
+            ]))
+            db.commit()
+
+        _compact_legacy_mdns_records(SessionLocal)
+
+        with SessionLocal() as db:
+            d = db.scalar(select(Device))
+            assert len(d.mdns_srv) == 1
+            assert d.last_seen.replace(tzinfo=timezone.utc) == seen
+    finally:
+        engine.dispose()
