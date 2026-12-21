@@ -19,10 +19,10 @@ import ipaddress
 from typing import Literal
 
 from .db import make_engine, make_sessionmaker, Base, add_missing_columns
-from .models import Device
+from .models import Device, Interface
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple, samsung, lg
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple, samsung, lg, merge
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -45,6 +45,15 @@ def _is_id_like(name: object) -> bool:
         return False
     head = name.split(".", 1)[0].strip()
     return bool(_ID_CHARS.fullmatch(head)) and len(re.sub(r"[ \-]", "", head)) >= 12
+
+
+# Default hostnames of Wi-Fi chip SDKs ("WICED-hap-C01148", "ESP_3A4B5C", "espressif"):
+# the firmware never set a name, so they say nothing about the device.
+_SDK_DEFAULT_HOST = re.compile(r"^(?:WICED|ESP|espressif|esp32|esp8266|lwip)(?:[-_]|$)", re.IGNORECASE)
+
+
+def _is_sdk_default(name: object) -> bool:
+    return isinstance(name, str) and bool(_SDK_DEFAULT_HOST.match(name.strip()))
 
 
 def _compact_legacy_mdns_records(SessionLocal) -> None:
@@ -94,6 +103,13 @@ def _fill_vendors_and_fix_names(SessionLocal) -> None:
                 names_fixed += 1
             if _apply_identity(device):
                 names_fixed += 1
+            if any(_is_sdk_default(n) for n in (device.display_name, device.friendly_name, device.mdns_name)):
+                better = _pick_best_name(device.hostname, list(device.mdns_instances or []))
+                better = better.removesuffix(".lan") if better else None
+                for field in ("display_name", "friendly_name", "mdns_name"):
+                    if _is_sdk_default(getattr(device, field)):
+                        setattr(device, field, better)
+                names_fixed += 1
         db.commit()
         if vendors_filled or names_fixed:
             print(f"Filled {vendors_filled} vendors; fixed {names_fixed} names", flush=True)
@@ -122,6 +138,9 @@ def _service_instance_to_friendly(instance: str) -> str:
     ):
         if s.lower().endswith(suffix):
             s = s[: -len(suffix)]
+            if suffix == "._hap._tcp.local":
+                # HomeKit accessory names are shown as-is in the Home app ("Rachio-C01148").
+                return s.strip()
             break
     # Remove long hex-ish tail after a dash
     if "-" in s:
@@ -150,7 +169,8 @@ def _server_to_hostname(server: str | None) -> str | None:
 def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
     # Prefer a real hostname, otherwise derive from best-looking instance name.
     # ID-like hostnames (Matter devices use their MAC) say nothing, so skip them.
-    if hostname and not _is_id_like(hostname) and not homeassistant.is_addon_host(hostname):
+    if (hostname and not _is_id_like(hostname) and not homeassistant.is_addon_host(hostname)
+            and not _is_sdk_default(hostname)):
         return hostname
     best: str | None = None
     for inst in instances:
@@ -647,6 +667,14 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         out["software"] = homeassistant.summary(ha) or fingerprint.summary(d.fingerprint)
         out["virtual_machine"] = _virtual_machine(d, pve_nodes or [])
         out["model_name"] = _model_name(d.device_name, out)
+        out["interfaces"] = [
+            {
+                "id": i.id, "mac": i.mac, "vendor": i.vendor, "ip": i.ip, "hostname": i.hostname,
+                "first_seen": _dt_iso(i.first_seen), "last_seen": _dt_iso(i.last_seen),
+                "kind": merge.interface_kind(i.mac, i.vendor), "primary": i.mac == d.mac,
+            }
+            for i in d.interfaces
+        ]
         return out
 
     def fingerprint_devices(db: Session, device_ids: list[int], force: bool = False) -> int:
@@ -703,13 +731,19 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         include_inactive: bool = True,
     ) -> list[dict[str, object]]:
         devices = list(db.scalars(select(Device)).all())
+        suggestions = merge.candidates(devices)
         if not include_inactive:
             devices = [d for d in devices if not _is_inactive(d)]
         devices = _sort_devices(devices, sort, direction)
         if limit and limit > 0:
             devices = devices[:limit]
         pve_nodes = _proxmox_nodes(db)
-        return [_device_to_dict(d, pve_nodes) for d in devices]
+        out = []
+        for d in devices:
+            item = _device_to_dict(d, pve_nodes)
+            item["possibly_same_as"] = sorted(c["device"].id for c in suggestions.get(d.id, []))
+            out.append(item)
+        return out
 
     def _decode_txt(props: dict[bytes, bytes] | None) -> dict[str, str]:
         if not props:
@@ -838,7 +872,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     # Merge hostname. The _workstation target is the machine's own name;
                     # Home Assistant add-ons announce under their container hostnames.
                     # The Orb app announces under its own made-up hostname ("localhost-j75vz").
-                    if hostname and not homeassistant.is_addon_host(hostname) and service_type != "_orb._tcp.local.":
+                    if (hostname and not homeassistant.is_addon_host(hostname) and not _is_sdk_default(hostname)
+                            and service_type != "_orb._tcp.local."):
                         if service_type == "_workstation._tcp.local." or not rec.get("hostname"):
                             rec["hostname"] = hostname
 
@@ -934,6 +969,10 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
         if mac:
             device = db.scalar(select(Device).where(Device.mac == mac))
+            if device is None:
+                # A merged device's other interfaces (a TV's Wi-Fi as well as its Ethernet).
+                iface = db.scalar(select(Interface).where(Interface.mac == mac))
+                device = iface.device if iface else None
 
         if device is None:
             now = _utcnow()
@@ -947,7 +986,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         # Update last-known mDNS identity/type signals on the Device.
         if mdns:
             best_name = mdns.get("best_name")
-            if _is_id_like(best_name) or homeassistant.is_addon_host(best_name):
+            if _is_id_like(best_name) or homeassistant.is_addon_host(best_name) or _is_sdk_default(best_name):
                 best_name = None
             txt = mdns.get("txt") if isinstance(mdns.get("txt"), dict) else {}
             model_name, friendly_name = _mdns_device_and_friendly(txt, best_name if isinstance(best_name, str) else None)
@@ -1047,6 +1086,11 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         device.last_seen = now
         device.ip = ip
         device.hostname = hostname
+        for iface in device.interfaces:
+            if iface.mac == mac:
+                iface.last_seen, iface.ip, iface.hostname = now, ip, hostname
+                if vendor and not iface.vendor:
+                    iface.vendor = vendor
 
         return device
 
@@ -1299,6 +1343,20 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "matter": matter.decode(srv),
                 "printer": device_info.printer_info(srv, d.ip),
                 "fp": fingerprint.identify(d.fingerprint),
+                "suggestions": [
+                    {
+                        "id": c["device"].id,
+                        "name": c["device"].display_name or c["device"].ip or c["device"].mac,
+                        "mac": c["device"].mac,
+                        "vendor": c["device"].vendor,
+                        "ip": c["device"].ip,
+                        "last_seen": _dt_iso(c["device"].last_seen),
+                        "inactive": _is_inactive(c["device"]),
+                        "reasons": c["reasons"],
+                    }
+                    for c in merge.candidates(list(db.scalars(select(Device)).all())).get(d.id, [])
+                ],
+                "notice": request.query_params.get("notice"),
                 "ha": device["home_assistant"],
                 "vm": device["virtual_machine"],
                 "fp_ports": [
@@ -1339,6 +1397,50 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             raise HTTPException(status_code=409, detail="device has no IP address")
         fingerprint_devices(db, [device_id], force=True)
         return RedirectResponse(f"/ui/devices/{device_id}#fingerprint", status_code=303)
+
+    def _two_devices(request: Request, db: Session, device_id: int, other_id: int) -> tuple[Device, Device]:
+        if not _same_origin(request):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        d = db.get(Device, device_id)
+        other = db.get(Device, other_id)
+        if not d or not other or d.id == other.id:
+            raise HTTPException(status_code=404, detail="device not found")
+        return d, other
+
+    def _back_to(device_id: int, notice: str) -> RedirectResponse:
+        return RedirectResponse(f"/ui/devices/{device_id}?{urlencode({'notice': notice})}", status_code=303)
+
+    @app.post("/ui/devices/{device_id}/merge")
+    def ui_merge_device(request: Request, device_id: int, other_id: int = Form(...), db: Session = Depends(get_db)):
+        d, other = _two_devices(request, db, device_id, other_id)
+        name = other.display_name or other.mac
+        merge.merge(db, d, other)
+        _apply_identity(d)
+        db.commit()
+        return _back_to(device_id, f"Merged “{name}” into this device.")
+
+    @app.post("/ui/devices/{device_id}/not-same")
+    def ui_not_same_device(request: Request, device_id: int, other_id: int = Form(...), db: Session = Depends(get_db)):
+        d, other = _two_devices(request, db, device_id, other_id)
+        merge.dismiss(d, other)
+        db.commit()
+        return _back_to(device_id, f"Won't suggest “{other.display_name or other.mac}” again.")
+
+    @app.post("/ui/devices/{device_id}/split")
+    def ui_split_device(request: Request, device_id: int, interface_id: int = Form(...), db: Session = Depends(get_db)):
+        if not _same_origin(request):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        d = db.get(Device, device_id)
+        if not d:
+            raise HTTPException(status_code=404, detail="device not found")
+        try:
+            new = merge.split(db, d, interface_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="interface not found")
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        db.commit()
+        return _back_to(device_id, f"Split {new.mac} off as its own device (#{new.id}).")
 
     @app.post("/ui/devices/{device_id}/delete")
     def ui_delete_device(

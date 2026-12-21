@@ -26,6 +26,45 @@
   {% else %}
   {% set d = device %}
 
+  {% if notice %}
+  <div id="notice" class="rounded-md border border-emerald-700 bg-emerald-900/30 px-4 py-2 text-sm text-emerald-100">{{ notice }}</div>
+  {% endif %}
+
+  {% if suggestions %}
+  <section class="rounded-xl border border-amber-700/70 bg-slate-900/70 p-5">
+    <h2 class="text-sm font-semibold text-slate-200">Possibly the same device</h2>
+    <p class="text-xs text-slate-400 mt-1">
+      These records share an identifier only one device should have, so they may be this device on another
+      network interface (Ethernet and Wi-Fi) or after a MAC change. Nothing is merged unless you choose to.
+    </p>
+    <ul class="mt-3 divide-y divide-slate-800">
+      {% for c in suggestions %}
+      <li class="py-3 flex flex-wrap items-start justify-between gap-3">
+        <div class="text-sm">
+          <a href="/ui/devices/{{ c.id }}" class="font-semibold text-slate-100 hover:text-sky-300 hover:underline">{{ c.name }}</a>
+          {% if c.inactive %}<span class="text-xs text-slate-500">(inactive)</span>{% endif %}
+          <div class="text-xs text-slate-400">
+            <span class="font-mono">{{ c.mac }}</span>{% if c.vendor %} · {{ c.vendor }}{% endif %}{% if c.ip %} · {{ c.ip }}{% endif %}
+            {% if c.last_seen %} · last seen <span data-dt="{{ c.last_seen }}">{{ c.last_seen }}</span>{% endif %}
+          </div>
+          <div class="text-xs text-slate-400 mt-1">Shared: {{ c.reasons|join("; ") }}</div>
+        </div>
+        <div class="flex gap-2">
+          <form method="post" action="/ui/devices/{{ d.id }}/merge" class="merge-form" data-name="{{ c.name }}">
+            <input type="hidden" name="other_id" value="{{ c.id }}">
+            <button type="submit" class="rounded-md border border-amber-600 bg-amber-900/40 px-3 py-1.5 text-sm text-amber-100 hover:bg-amber-800/60">Merge into this device…</button>
+          </form>
+          <form method="post" action="/ui/devices/{{ d.id }}/not-same">
+            <input type="hidden" name="other_id" value="{{ c.id }}">
+            <button type="submit" class="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-700">Not the same</button>
+          </form>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
   {% if d.inactive %}
   <div class="rounded-md border border-amber-700 bg-amber-900/30 px-4 py-2 text-sm text-amber-100">
     Inactive: not seen in the last {{ inactive_days }} days, so it's hidden from the device list unless you choose “Show inactive”.
@@ -61,8 +100,34 @@
       <dl class="divide-y divide-slate-800">
         {{ field("IP", d.ip, mono=True) }}
         {{ field("Hostname", d.hostname) }}
+        {% if d.interfaces %}
+        <div class="py-2 grid grid-cols-[9rem_1fr] gap-3" id="interfaces">
+          <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">Interfaces</dt>
+          <dd>
+            <ul class="space-y-2">
+              {% for i in d.interfaces %}
+              <li class="text-sm text-slate-100">
+                <span class="font-mono">{{ i.mac }}</span>
+                {% if i.kind %}<span class="text-xs text-slate-400">· {{ i.kind }}</span>{% endif %}
+                <div class="text-xs text-slate-400">
+                  {{ i.vendor or "Unknown vendor" }}{% if i.ip %} · {{ i.ip }}{% endif %}
+                  {% if i.last_seen %} · last seen <span data-dt="{{ i.last_seen }}">{{ i.last_seen }}</span>{% endif %}
+                </div>
+                {% if not i.primary %}
+                <form method="post" action="/ui/devices/{{ d.id }}/split" class="split-form inline">
+                  <input type="hidden" name="interface_id" value="{{ i.id }}">
+                  <button type="submit" class="text-xs text-sky-400 hover:underline">Split off as its own device…</button>
+                </form>
+                {% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+          </dd>
+        </div>
+        {% else %}
         {{ field("MAC", d.mac, mono=True,
                  sub=("Randomized (private) address" if randomized_mac else None)) }}
+        {% endif %}
         {{ field("MAC vendor", d.vendor,
                  sub=("Randomized MACs have no registered vendor" if randomized_mac and not d.vendor else None)) }}
         {% if vm %}
@@ -431,6 +496,16 @@
 
 {% block scripts %}
   <script>
+    document.querySelectorAll(".merge-form").forEach(function (f) {
+      f.addEventListener("submit", function (e) {
+        if (!confirm(`Merge “${f.dataset.name}” into this device? Its record is folded into this one; you can split the interface off again later.`)) e.preventDefault();
+      });
+    });
+    document.querySelectorAll(".split-form").forEach(function (f) {
+      f.addEventListener("submit", function (e) {
+        if (!confirm("Split this interface off as its own device? Its mDNS history stays with this device.")) e.preventDefault();
+      });
+    });
     (function () {
       const ref = document.referrer ? new URL(document.referrer) : null;
       const fromList = ref && ref.origin === location.origin && ref.pathname === "/ui/devices";

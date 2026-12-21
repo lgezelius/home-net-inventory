@@ -284,7 +284,8 @@ def hardware_ids(entries: list[dict] | None) -> list[dict[str, str]]:
     seen: set[str] = set()
     for e in entries or []:
         for k, v in (e.get("txt") or {}).items():
-            if k.lower() in HARDWARE_ID_KEYS and v and v not in seen:
+            # Short values are flags, not IDs (Apple's rpMac is "0" or "1").
+            if k.lower() in HARDWARE_ID_KEYS and v and len(v) >= 8 and v not in seen:
                 seen.add(v)
                 out.append({"key": k, "value": v, "service_type": e.get("service_type") or ""})
     return out

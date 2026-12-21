@@ -71,6 +71,8 @@
           <td class="px-4 py-3">
             <a href="/ui/devices/{{ d.id }}" class="text-sm font-semibold text-slate-50 hover:text-sky-300 hover:underline">{{ d.display_name or "—" }}</a>
             {% if d.model_name %}<div class="text-xs text-slate-400">{{ d.model_name }}</div>{% endif %}
+            {% if d.possibly_same_as %}<div class="text-xs text-amber-300" title="Shares an identifier with device {{ d.possibly_same_as|join(', ') }}">Possible duplicate</div>{% endif %}
+            {% if d.interfaces|length > 1 %}<div class="text-xs text-slate-500">{{ d.interfaces|length }} interfaces</div>{% endif %}
             {% if d.software %}<div class="text-xs text-emerald-300/90">{{ d.software }}</div>{% endif %}
           </td>
           <td class="px-4 py-3">
