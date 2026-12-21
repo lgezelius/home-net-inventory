@@ -31,7 +31,9 @@ def test_ui_refresh_url_omits_limit_when_unset(client):
 def test_ui_refresh_url_keeps_limit_when_set(client):
     r = client.get("/ui/devices?limit=5")
     assert r.status_code == 200
-    assert "/ui/devices?partial=1&amp;limit=5" in r.text or "/ui/devices?partial=1&limit=5" in r.text
+    # Refresh picks up limit (and sort) from the hidden view-state inputs.
+    assert 'hx-include="#view-state input"' in r.text
+    assert '<input type="hidden" name="limit" value="5">' in r.text
 
 
 def test_file_sqlite_uses_wal_and_busy_timeout(tmp_path):

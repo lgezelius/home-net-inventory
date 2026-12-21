@@ -1,4 +1,27 @@
+{%- macro sort_th(key, label, width) -%}
+  {%- set active = (sort == key) -%}
+  {%- set next_dir = "desc" if active and dir == "asc" else "asc" -%}
+  {%- set qs = "sort=" ~ key ~ "&dir=" ~ next_dir ~ ("&limit=" ~ limit if limit else "") -%}
+  <th class="px-4 py-3 {{ width }}" {% if active %}aria-sort="{{ 'ascending' if dir == 'asc' else 'descending' }}"{% endif %}>
+    <button type="button"
+      class="inline-flex items-center gap-1 uppercase tracking-wide hover:text-slate-100 {{ 'text-slate-100' if active else '' }}"
+      hx-get="/ui/devices?partial=1&{{ qs }}"
+      hx-target="#devices-table"
+      hx-swap="outerHTML"
+      hx-push-url="/ui/devices?{{ qs }}"
+      title="Sort by {{ label }}">
+      {{ label }}
+      <span class="text-[10px] {{ '' if active else 'opacity-0' }}">{{ "▲" if (not active or dir == "asc") else "▼" }}</span>
+    </button>
+  </th>
+{%- endmacro -%}
 <div id="devices-table" hx-target="this">
+  {# Current view state; the Refresh button includes these so it keeps the sort. #}
+  <div id="view-state" hidden>
+    <input type="hidden" name="sort" value="{{ sort }}">
+    <input type="hidden" name="dir" value="{{ dir }}">
+    {% if limit %}<input type="hidden" name="limit" value="{{ limit }}">{% endif %}
+  </div>
   <div class="flex items-center justify-between px-4 pt-4 pb-3">
     <div>
       <p class="text-sm text-slate-400">
@@ -14,10 +37,10 @@
     <table class="min-w-[80rem] divide-y divide-slate-800 table-fixed">
       <thead class="bg-slate-900/80">
         <tr class="text-left text-xs uppercase tracking-wide text-slate-400">
-          <th class="px-4 py-3 w-48">Name</th>
+          {{ sort_th("name", "Name", "w-48") }}
           <th class="px-4 py-3 w-40">Device</th>
-          <th class="px-4 py-3 w-44">IP</th>
-          <th class="px-4 py-3 w-40">MAC</th>
+          {{ sort_th("ip", "IP", "w-44") }}
+          {{ sort_th("mac", "MAC", "w-40") }}
           <th class="px-4 py-3 w-32">MAC Vendor</th>
           <th class="px-4 py-3 w-40">Last seen</th>
         </tr>

@@ -23,7 +23,8 @@
         {% endif %}
         <button
           class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-100 hover:border-slate-500 hover:bg-slate-700"
-          hx-get="/ui/devices?partial=1{% if limit %}&limit={{ limit }}{% endif %}"
+          hx-get="/ui/devices?partial=1"
+          hx-include="#view-state input"
           hx-target="#devices-table"
           hx-swap="outerHTML"
         >
@@ -40,7 +41,8 @@
   </main>
 
   <script>
-    (function formatTimes() {
+    // Format timestamps on first load and again whenever htmx swaps in a new table.
+    function formatTimes() {
       const fmt = new Intl.DateTimeFormat(undefined, {
         year: "numeric", month: "short", day: "numeric",
         hour: "2-digit", minute: "2-digit",
@@ -54,7 +56,9 @@
           el.textContent = fmt.format(d);
         }
       });
-    })();
+    }
+    formatTimes();
+    document.body.addEventListener("htmx:afterSettle", formatTimes);
   </script>
 </body>
 </html>

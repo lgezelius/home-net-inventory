@@ -3,7 +3,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
 from contextlib import asynccontextmanager
 from sqlalchemy.orm import Session
-from sqlalchemy import select, desc, asc, func
+from sqlalchemy import select, func
 import threading
 import time
 import os
@@ -12,6 +12,8 @@ import re
 from datetime import datetime, timezone
 import json
 import pathlib
+import ipaddress
+from typing import Literal
 
 from .db import make_engine, make_sessionmaker, Base
 from .models import Device
@@ -264,11 +266,45 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         friendly = _pick([txt.get("fn"), txt.get("name"), best_name])
         return model, friendly
 
-    def _serialize_devices(db: Session, limit: int | None = None) -> list[dict[str, object]]:
-        query = select(Device).order_by(asc(Device.ip))
+    def _ip_sort_key(ip: str | None):
+        # Numeric, octet-by-octet order (1.2 < 1.9 < 1.10); IPv4 before IPv6.
+        if not ip:
+            return None
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return None
+        return (addr.version, int(addr))
+
+    def _sort_devices(devices: list[Device], sort: str, direction: str) -> list[Device]:
+        """Sort by name, ip or mac. Devices missing the sort value always go last."""
+        ip_key = lambda d: _ip_sort_key(d.ip) or (99, 0)
+        mac_key = lambda d: d.mac or ""
+        if sort == "name":
+            primary = lambda d: d.display_name.casefold() if d.display_name else None
+            tiebreak = lambda d: (ip_key(d), mac_key(d))
+        elif sort == "mac":
+            primary = lambda d: d.mac or None
+            tiebreak = lambda d: ip_key(d)
+        else:
+            primary = lambda d: _ip_sort_key(d.ip)
+            tiebreak = mac_key
+
+        present = [d for d in devices if primary(d) is not None]
+        missing = [d for d in devices if primary(d) is None]
+        present.sort(key=lambda d: (primary(d), tiebreak(d)), reverse=(direction == "desc"))
+        missing.sort(key=tiebreak)
+        return present + missing
+
+    def _serialize_devices(
+        db: Session,
+        limit: int | None = None,
+        sort: str = "ip",
+        direction: str = "asc",
+    ) -> list[dict[str, object]]:
+        devices = _sort_devices(list(db.scalars(select(Device)).all()), sort, direction)
         if limit and limit > 0:
-            query = query.limit(limit)
-        devices = db.scalars(query).all()
+            devices = devices[:limit]
         out = []
         for d in devices:
             out.append(
@@ -791,8 +827,13 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         }
 
     @app.get("/devices")
-    def list_devices(db: Session = Depends(get_db), limit: int | None = None):
-        return _serialize_devices(db, limit=limit)
+    def list_devices(
+        db: Session = Depends(get_db),
+        limit: int | None = None,
+        sort: Literal["name", "ip", "mac"] = "ip",
+        direction: Literal["asc", "desc"] = Query("asc", alias="dir"),
+    ):
+        return _serialize_devices(db, limit=limit, sort=sort, direction=direction)
 
     @app.get("/devices/{device_id}")
     def device_detail(device_id: int, db: Session = Depends(get_db)):
@@ -820,8 +861,15 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         }
 
     @app.get("/ui/devices", response_class=HTMLResponse)
-    def ui_devices(request: Request, db: Session = Depends(get_db), limit: int | None = None, partial: bool = False):
-        devices = _serialize_devices(db, limit=limit)
+    def ui_devices(
+        request: Request,
+        db: Session = Depends(get_db),
+        limit: int | None = None,
+        partial: bool = False,
+        sort: Literal["name", "ip", "mac"] = "ip",
+        direction: Literal["asc", "desc"] = Query("asc", alias="dir"),
+    ):
+        devices = _serialize_devices(db, limit=limit, sort=sort, direction=direction)
         total_devices = db.scalar(select(func.count()).select_from(Device))
         st = app.state.scan_state
         scan_status = {
@@ -837,6 +885,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             {
                 "devices": devices,
                 "limit": limit,
+                "sort": sort,
+                "dir": direction,
                 "count": len(devices),
                 "total": total_devices or 0,
                 "title": "Devices",
