@@ -20,9 +20,9 @@ from . import fingerprint, matter
 APPLE_ONLY_SERVICES = {
     "_companion-link._tcp.local.": "Companion Link",
     "_remotepairing._tcp.local.": "Remote Pairing",
-    "_apple-mobdev2._tcp.local.": "Apple Mobile Device",
+    "_apple-mobdev2._tcp.local.": "Apple Wi-Fi Sync",
     "_rdlink._tcp.local.": "Remote Desktop Link",
-    "_rp-tunnel._tcp.local.": "Remote Path Tunnel",
+    "_rp-tunnel._tcp.local.": "Remote Pairing Tunnel",
     "_gamed._tcp.local.": "Game Center",
     "_continuity._tcp.local.": "Continuity",
     "_asquic._udp.local.": "Apple QUIC",

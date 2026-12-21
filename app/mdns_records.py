@@ -18,7 +18,7 @@ Each entry in ``Device.mdns_srv`` describes one service the device advertises:
 Two kinds of churn used to make records pile up: services that pick a new port
 each time (Companion Link, Game Center), and services whose instance name is a
 random ID that changes on every announcement (Remote Pairing, Apple QUIC,
-Remote Path Tunnel). Entries are keyed by service type plus instance name, with
+Remote Pairing Tunnel). Entries are keyed by service type plus instance name, with
 random-ID instances collapsed into one entry per type, and the port is updated
 in place. Entries not seen for ``MAX_AGE`` are dropped.
 """

@@ -71,14 +71,6 @@
           <td class="px-4 py-3">
             <a href="/ui/devices/{{ d.id }}" class="text-sm font-semibold text-slate-50 hover:text-sky-300 hover:underline">{{ d.display_name or "—" }}</a>
             {% if d.software %}<div class="text-xs text-emerald-300/90">{{ d.software }}</div>{% endif %}
-            <div class="mt-1 flex flex-wrap gap-1">
-              {% for st in d.mdns_service_types or [] %}
-              {% set key = st.replace('.local.', '').rstrip('.') %}
-              <span class="rounded-full bg-slate-800 px-2 py-1 text-[11px] text-slate-200 whitespace-nowrap">
-                {{ service_labels.get(key, st) }}
-              </span>
-              {% endfor %}
-            </div>
           </td>
           <td class="px-4 py-3">
             <div class="text-sm text-slate-100">{{ d.device_name or "—" }}</div>
