@@ -40,6 +40,12 @@
         {{ field("Friendly name", d.friendly_name) }}
         {{ field("mDNS name", d.mdns_name) }}
         {{ field("Device", d.device_name) }}
+        {% if fp.products %}
+          {{ field("Identified as", fp.products|map(attribute="name")|join(", "),
+                   sub=("Found by probing its ports" ~ ("; OS: " ~ fp.os if fp.os else ""))) }}
+        {% elif fp.os %}
+          {{ field("OS", fp.os, sub="From its SSH banner") }}
+        {% endif %}
         {% if d.mdns_txt and d.mdns_txt.model and d.mdns_txt.model != d.device_name %}
           {{ field("Model", d.mdns_txt.model) }}
         {% endif %}
@@ -80,6 +86,86 @@
       </dl>
     </section>
   </div>
+
+  <section id="fingerprint" class="rounded-xl border border-slate-800 bg-slate-900/70">
+    <div class="px-5 pt-5 pb-3 flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-sm font-semibold text-slate-300">Ports &amp; software</h2>
+        <p class="text-xs text-slate-400 mt-1">
+          {% if d.fingerprinted_at %}
+            Probed <span data-dt="{{ d.fingerprinted_at }}">{{ d.fingerprinted_at }}</span>.
+            Well-known management ports are checked daily; only the first page is read.
+          {% else %}
+            Not probed yet. It's probed in the next scan that sees it.
+          {% endif %}
+        </p>
+      </div>
+      {% if d.ip %}
+      <form method="post" action="/ui/devices/{{ d.id }}/fingerprint">
+        <button type="submit" onclick="this.disabled=true;this.textContent='Probing…';this.form.submit();"
+          class="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-100 hover:border-slate-500 hover:bg-slate-700">
+          Probe now
+        </button>
+      </form>
+      {% endif %}
+    </div>
+    {% if fp.products %}
+    <dl class="px-5 pb-3 divide-y divide-slate-800">
+      {% for prod in fp.products %}
+        {{ field("Identified as", prod.name ~ (" (" ~ prod.detail ~ ")" if prod.detail else ""), sub=("From " ~ prod.reason)) }}
+      {% endfor %}
+      {% if fp.os %}{{ field("OS", fp.os, sub="From its SSH banner") }}{% endif %}
+    </dl>
+    {% endif %}
+    {% if d.fingerprinted_at %}
+      {% if fp_ports %}
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead class="text-xs uppercase tracking-wide text-slate-400 border-y border-slate-800">
+            <tr>
+              <th class="px-5 py-2 text-left font-medium">Port</th>
+              <th class="px-5 py-2 text-left font-medium">What answered</th>
+              <th class="px-5 py-2 text-left font-medium">Certificate</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800">
+            {% for p in fp_ports %}
+            {% set link = ("https" if p.tls else "http") ~ "://" ~ d.ip ~ ":" ~ p.port ~ "/" %}
+            <tr class="align-top">
+              <td class="px-5 py-2 whitespace-nowrap">
+                <span class="font-mono text-slate-100">{{ p.port }}</span>
+                {% if p.label %}<div class="text-xs text-slate-500">{{ p.label }}</div>{% endif %}
+              </td>
+              <td class="px-5 py-2 text-slate-200">
+                {% if p.banner %}<div class="font-mono text-xs">{{ p.banner }}</div>{% endif %}
+                {% if p.tls is defined %}
+                  <div>
+                    <a href="{{ link }}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">{{ p.title or link }}</a>
+                    {% if p.status %}<span class="text-xs text-slate-500">· HTTP {{ p.status }}{% if p.path and p.path != "/" %} at {{ p.path }}{% endif %}</span>{% endif %}
+                  </div>
+                  {% if p.server %}<div class="text-xs text-slate-400">Server: <span class="font-mono">{{ p.server }}</span></div>{% endif %}
+                {% elif not p.banner %}
+                  <span class="text-slate-400">Open; no response we could read</span>
+                {% endif %}
+              </td>
+              <td class="px-5 py-2 text-xs text-slate-400">
+                {% if p.cert %}
+                  {% set subj = p.cert.subject or {} %}{% set iss = p.cert.issuer or {} %}
+                  <div class="text-slate-200">{{ subj.commonName or "—" }}{% if subj.organizationName %} · {{ subj.organizationName }}{% endif %}</div>
+                  <div>Issued by {{ iss.organizationName or iss.commonName or "—" }}{% if p.cert.not_after %} · expires {{ p.cert.not_after }}{% endif %}</div>
+                {% else %}—{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="px-5 pb-5 text-sm text-slate-400">No well-known management ports are open.</p>
+      {% endif %}
+    {% endif %}
+    {% if fp_ports %}<div class="pb-2"></div>{% endif %}
+  </section>
 
   {% if printer %}
   {% set pr = printer %}

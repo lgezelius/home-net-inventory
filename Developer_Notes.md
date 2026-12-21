@@ -90,3 +90,22 @@ If you add or change a dependency in pyproject.toml, run `make lock` (or `make u
 
 - MAC vendors: the Docker build replaces Debian's old nmap MAC-prefix list with nmap's current one (docker/update_mac_prefixes.py). The app also looks up vendors nmap didn't report (app/vendors.py). Locally it uses Homebrew's nmap list.
 - Matter vendor IDs: app/data/matter_vendors.json comes from the CSA's public registry (DCL). Refresh it occasionally with `make matter-vendors` and commit the result.
+
+## Service fingerprinting
+
+Each scan probes the devices it sees on a short list of well-known management ports
+(`PORTS` in `app/fingerprint.py`: SSH, HTTP/S, Proxmox 8006, Home Assistant 8123, ...). It records:
+
+- the SSH banner;
+- the HTTP `Server` header and page title (only the first page, following same-host redirects);
+- the TLS certificate's subject and issuer.
+
+`identify()` turns that into names like "Proxmox VE (node f3)". The rules run when a page is
+shown, so new rules apply to old fingerprints without probing again.
+
+- New devices are probed in the scan that finds them; others once every
+  `INVENTORY_FINGERPRINT_INTERVAL_HOURS` (default 24).
+- Turn it off with `INVENTORY_FINGERPRINT=false`.
+- "Probe now" on a device's page probes it immediately.
+- `make dev` scans nothing (empty CIDRs), so it never probes.
+- Tests stub `probe_hosts` (see `tests/conftest.py`), so they never touch the network.

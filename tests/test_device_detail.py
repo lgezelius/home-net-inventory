@@ -30,7 +30,7 @@ def test_detail_page_shows_device(client):
     )
     r = client.get(f"/ui/devices/{device_id}")
     assert r.status_code == 200
-    assert "<title>Dawns-iMac</title>" in r.text
+    assert "<title>Dawns-iMac · Home Net Inventory</title>" in r.text
     assert "192.168.1.163" in r.text
     assert "Randomized (private) address" in r.text  # 0E: 2nd hex digit is E
     assert "0x204" in r.text

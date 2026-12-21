@@ -27,6 +27,10 @@ class Device(Base):
     mdns_srv: Mapped[list[dict[str, object]] | None] = mapped_column(JSON, nullable=True)  # SRV targets/ports per instance
     googlecast_info: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)  # from /setup/eureka_info
 
+    # What answers on well-known management ports (see app/fingerprint.py), refreshed daily.
+    fingerprint: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    fingerprinted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     __table_args__ = (
         UniqueConstraint("mac", name="uq_devices_mac"),
     )

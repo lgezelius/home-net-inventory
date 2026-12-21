@@ -18,11 +18,11 @@ import pathlib
 import ipaddress
 from typing import Literal
 
-from .db import make_engine, make_sessionmaker, Base
+from .db import make_engine, make_sessionmaker, Base, add_missing_columns
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -243,6 +243,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
     SessionLocal = make_sessionmaker(engine)
 
     Base.metadata.create_all(bind=engine)
+    added = add_missing_columns(engine)
+    if added:
+        print(f"Added database columns: {', '.join(added)}")
     _compact_legacy_mdns_records(SessionLocal)
     _fill_vendors_and_fix_names(SessionLocal)
 
@@ -456,12 +459,44 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "mdns_instances": d.mdns_instances,
             "mdns_txt": d.mdns_txt,
             "googlecast_info": d.googlecast_info,
+            "fingerprint": d.fingerprint,
+            "fingerprinted_at": _dt_iso(d.fingerprinted_at),
             "first_seen": _dt_iso(d.first_seen),
             "last_seen": _dt_iso(d.last_seen),
             "inactive": _is_inactive(d),
         }
         out["likely_manufacturer"] = manufacturer.likely_manufacturer(out)
+        out["software"] = fingerprint.summary(d.fingerprint)
         return out
+
+    def fingerprint_devices(db: Session, device_ids: list[int], force: bool = False) -> int:
+        """Probe devices whose fingerprint is missing or older than the interval. Returns how many."""
+        cutoff = _utcnow() - timedelta(hours=settings.fingerprint_interval_hours)
+        due: list[tuple[int, str]] = []
+        for d in db.scalars(select(Device).where(Device.id.in_(device_ids))):
+            if not d.ip:
+                continue
+            at = d.fingerprinted_at
+            if at is not None and at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
+            if force or at is None or at < cutoff:
+                due.append((d.id, d.ip))
+        # End the read transaction: probing takes seconds and must not hold the database.
+        db.commit()
+        if not due:
+            return 0
+        results = fingerprint.probe_hosts(sorted({ip for _id, ip in due}))
+        now = _utcnow()
+        for device_id, ip in due:
+            d = db.get(Device, device_id)
+            if d is None or ip not in results:
+                continue
+            d.fingerprint = results[ip]
+            d.fingerprinted_at = now
+        db.commit()
+        return len(due)
+
+    app.state.fingerprint_devices = fingerprint_devices
 
     def _is_inactive(d: Device) -> bool:
         if d.last_seen is None:
@@ -846,7 +881,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     "nmap_hosts": {},
                     "devices_upserted": 0,
                     "macless_hosts": [],
+                    "fingerprinted": 0,
                 }
+                seen_ids: list[int] = []
                 for cidr in settings.cidr_list():
                     hosts = run_nmap_discovery(cidr)
 
@@ -876,7 +913,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                             )
                             continue
 
-                        upsert_device_and_observation(
+                        device = upsert_device_and_observation(
                             db,
                             h.ip,
                             h.hostname,
@@ -887,8 +924,12 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                         # Commit per device so the write lock is never held across
                         # nmap runs or network fetches (keeps the UI responsive).
                         db.commit()
+                        seen_ids.append(device.id)
                         scan_summary["devices_upserted"] += 1
                 db.commit()
+                # New devices get probed in the scan that finds them; others once per interval.
+                if settings.enable_fingerprint and seen_ids:
+                    scan_summary["fingerprinted"] = fingerprint_devices(db, seen_ids)
                 _write_debug_json(f"{scan_tag}-summary.json", scan_summary)
                 # Keep a lightweight record of mac-less hosts in memory for visibility via /scan/status
                 app.state.scan_state["last_macless_hosts"] = scan_summary["macless_hosts"]
@@ -927,6 +968,10 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
         threading.Thread(target=do_scan, daemon=True).start()
         return {"ok": True, "mode": "async"}
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse("/ui/devices", status_code=307)
 
     @app.get("/scan/status")
     def scan_status():
@@ -1056,6 +1101,12 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "inactive_days": INACTIVE_AFTER.days,
                 "matter": matter.decode(srv),
                 "printer": device_info.printer_info(srv, d.ip),
+                "fp": fingerprint.identify(d.fingerprint),
+                "fp_ports": [
+                    {**p, "label": fingerprint.PORTS.get(p.get("port"), "")}
+                    for p in (d.fingerprint or {}).get("ports") or []
+                    if isinstance(p, dict)
+                ],
                 "hardware_ids": [
                     {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
                     for h in mdns_records.hardware_ids(srv)
@@ -1077,6 +1128,18 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         if not origin:
             return True
         return urlsplit(origin).netloc == request.headers.get("host")
+
+    @app.post("/ui/devices/{device_id}/fingerprint")
+    def ui_fingerprint_device(request: Request, device_id: int, db: Session = Depends(get_db)):
+        if not _same_origin(request):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        d = db.scalar(select(Device).where(Device.id == device_id))
+        if not d:
+            raise HTTPException(status_code=404, detail="device not found")
+        if not d.ip:
+            raise HTTPException(status_code=409, detail="device has no IP address")
+        fingerprint_devices(db, [device_id], force=True)
+        return RedirectResponse(f"/ui/devices/{device_id}#fingerprint", status_code=303)
 
     @app.post("/ui/devices/{device_id}/delete")
     def ui_delete_device(

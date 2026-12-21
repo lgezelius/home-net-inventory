@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     scan_interval_seconds: int = Field(default=1800, alias="INVENTORY_SCAN_INTERVAL_SECONDS")
     nmap_args: str = Field(default="-sn", alias="INVENTORY_NMAP_ARGS")
     enable_mdns: bool = True
+    # Probe well-known management ports to identify software (Proxmox, Pi-hole, ...).
+    # New devices are probed in the scan that finds them; known ones once per interval.
+    enable_fingerprint: bool = Field(default=True, alias="INVENTORY_FINGERPRINT")
+    fingerprint_interval_hours: int = Field(default=24, alias="INVENTORY_FINGERPRINT_INTERVAL_HOURS")
     enable_debug_logs: bool = False
     debug_dir: str = "/data/debug"
 

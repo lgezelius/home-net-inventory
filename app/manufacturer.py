@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from . import matter
+from . import fingerprint, matter
 
 # Services only Apple devices advertise. (AirPlay, RAOP and HomeKit are left
 # out: TVs, speakers and bridges from other makers advertise those too.)
@@ -84,7 +84,12 @@ def infer(device: dict) -> dict | None:
         if e.get("service_type") == "_googlecast._tcp.local." and k == "md" and _GOOGLE_CAST_MODEL.match(v):
             return {"name": "Google", "reason": f"Google Cast model {v}", "strength": "strong"}
 
-    # 6. Name hints (hostname or names derived from mDNS).
+    # 6. The organization in the device's own TLS certificate (found by fingerprinting).
+    cert = fingerprint.cert_maker(device.get("fingerprint"))
+    if cert:
+        return {"name": cert[0], "reason": f"its TLS certificate on port {cert[1]}", "strength": "strong"}
+
+    # 7. Name hints (hostname or names derived from mDNS).
     for field in ("hostname", "display_name", "mdns_name", "friendly_name"):
         name = device.get(field)
         if not isinstance(name, str):

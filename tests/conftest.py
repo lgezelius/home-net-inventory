@@ -23,3 +23,12 @@ def client(app):
     # Context manager guarantees the client is closed
     with TestClient(app) as c:
         yield c
+
+@pytest.fixture(autouse=True)
+def _no_real_fingerprinting(monkeypatch):
+    # Scan tests use fake LAN IPs; never let them open real connections.
+    # Tests that exercise probing patch probe_hosts themselves.
+    monkeypatch.setattr(
+        "app.fingerprint.probe_hosts",
+        lambda ips, ports=None, workers=32: {ip: {"probed_at": "t", "ip": ip, "ports": []} for ip in ips},
+    )
