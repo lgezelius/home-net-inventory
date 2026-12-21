@@ -210,3 +210,35 @@ def test_mac_that_also_runs_home_assistant_keeps_its_name(app):
         d = db.query(Device).one()
         assert (d.display_name, d.device_name, d.mdns_name) == (
             "Larrys-MacBook-Pro-14.lan", "MacBookPro18,3", "Larrys-MacBook-Pro-14")
+
+
+def test_names_stay_put_when_workstation_record_is_missed(monkeypatch, client):
+    """Seen in prod: a scan that misses _workstation named the host after ESPHome's record."""
+    srv = [e for e in _srv() if e["service_type"] != "_workstation._tcp.local."]
+    srv.append({"service_type": "_esphomebuilder._tcp.local.",
+                "instance": "esphome-builder-djzbisau._esphomebuilder._tcp.local.",
+                "target": "esphome-builder-djzbisau", "port": 6052, "txt": {"ha_addon": "1"}})
+    hosts = [ScanHost(ip=HA_IP, hostname="homeassistant.lan", mac=HA_MAC, vendor=None)]
+    best = "esphome builder djzbisau. esphomebuilder. tcp.local"
+    mdns = {HA_IP: {"hostname": "BC24111AD0910000", "service_types": [],
+                    "instances": [e["instance"] for e in srv], "srv": srv, "txt": {}, "best_name": best}}
+    monkeypatch.setattr("app.main.run_nmap_discovery", lambda cidr: hosts)
+    monkeypatch.setattr("app.main.collect_mdns_signals", lambda timeout_seconds=6: mdns)
+    monkeypatch.setattr(main.settings, "scan_cidrs", "192.168.1.0/24")
+    client.app.state.background_scanner_enabled = False
+    assert client.post("/scan?sync=1").status_code == 200
+    d = client.get("/devices").json()[0]
+    assert (d["display_name"], d["friendly_name"], d["device_name"]) == ("homeassistant.lan", None, "Home Assistant")
+
+
+def test_startup_repairs_esphome_name(app):
+    SessionLocal = app.state.SessionLocal
+    bad = "esphome builder djzbisau. esphomebuilder. tcp.local"
+    with SessionLocal() as db:
+        db.add(Device(mac=HA_MAC, ip=HA_IP, hostname="homeassistant.lan", mdns_srv=_srv(),
+                      display_name=bad, friendly_name=bad, mdns_name="homeassistant", device_name="Home Assistant"))
+        db.commit()
+    main._fill_vendors_and_fix_names(SessionLocal)
+    with SessionLocal() as db:
+        d = db.query(Device).one()
+        assert (d.display_name, d.friendly_name) == ("homeassistant.lan", None)

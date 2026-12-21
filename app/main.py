@@ -186,8 +186,20 @@ def _apply_home_assistant_identity(device: Device, hostname: str | None = None) 
             or name.startswith("HASS Bridge")
         )
 
-    # Only replace names that came from an add-on or the HomeKit Bridge: a Mac that also
-    # runs Home Assistant keeps its own model and name.
+    info = homeassistant.detect(device.mdns_srv) or {}
+    if info.get("os") == "Home Assistant OS":
+        # A dedicated Home Assistant host: every other name it announces over mDNS belongs
+        # to an add-on (ESPHome, Orb, ...) or an integration, and which one is heard first
+        # changes from scan to scan. Name it after its DNS hostname instead.
+        device.device_name = "Home Assistant"
+        device.friendly_name = None
+        if machine and device.mdns_name != machine:
+            device.mdns_name = machine
+        device.display_name = hostname or device.hostname or machine or "Home Assistant"
+        return before != (device.device_name, device.friendly_name, device.mdns_name, device.display_name)
+
+    # Anything else that also runs Home Assistant (a Mac running it in a VM) keeps its own
+    # model and name; only names from an add-on or the HomeKit Bridge are replaced.
     if _not_its_name(device.device_name):
         device.device_name = "Home Assistant"
     if _not_its_name(device.friendly_name):
