@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base, add_missing_columns
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple, samsung, lg
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -92,9 +92,7 @@ def _fill_vendors_and_fix_names(SessionLocal) -> None:
                 if _is_id_like(device.display_name):
                     device.display_name = device.friendly_name or device.device_name or device.hostname
                 names_fixed += 1
-            if _apply_home_assistant_identity(device):
-                names_fixed += 1
-            elif _apply_apple_identity(device):
+            if _apply_identity(device):
                 names_fixed += 1
         db.commit()
         if vendors_filled or names_fixed:
@@ -253,6 +251,43 @@ def _apply_apple_identity(device: Device) -> bool:
         # A name copied into the model field ("Larrys-iPad-3"), not a model.
         device.device_name = None
     return before != (device.display_name, device.friendly_name, device.device_name)
+
+
+_AIRPLAY_SERVICES = ("_airplay._tcp.local.", "_raop._tcp.local.")
+
+
+def _apply_receiver_identity(device: Device) -> bool:
+    """Name AirPlay receivers (TVs, speakers) by their AirPlay name, the one their owner set.
+
+    Samsung TVs also report their name and full model number through their device-info
+    API (stored by fingerprinting). Returns True if anything changed.
+    """
+    before = (device.display_name, device.friendly_name, device.device_name)
+    air = [e for e in device.mdns_srv or [] if isinstance(e, dict) and e.get("service_type") in _AIRPLAY_SERVICES]
+    tv = samsung.info_from_fingerprint(device.fingerprint) or {}
+    name = apple.name_from_services(air) or _normalize_name(tv.get("name"))
+    if name:
+        device.friendly_name = name
+        device.display_name = name
+    if tv.get("modelName"):
+        device.device_name = tv["modelName"]
+    return before != (device.display_name, device.friendly_name, device.device_name)
+
+
+def _normalize_name(name: object) -> str | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return name.strip().replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _apply_identity(device: Device, hostname: str | None = None) -> bool:
+    """Brand-specific naming, most specific first. Returns True if anything changed."""
+    changed = _apply_home_assistant_identity(device, hostname)
+    if (homeassistant.detect(device.mdns_srv) or {}).get("os") == "Home Assistant OS":
+        return changed  # a dedicated Home Assistant host is named after its hostname
+    if _is_apple(device):
+        return _apply_apple_identity(device) or changed
+    return _apply_receiver_identity(device) or changed
 
 
 def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> FastAPI:
@@ -572,6 +607,18 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "reason": f"its MAC prefix {d.mac[:8]} is one {platform} assigns to virtual machines",
         }
 
+    def _model_name(code: str | None, out: dict[str, object]) -> str | None:
+        """Marketing name for a model code, decoded by its maker's scheme."""
+        if apple.is_identifier(code):
+            return apple.model_name(code)
+        guess = manufacturer.infer(out)
+        makers = " ".join(x for x in (out.get("vendor"), guess["name"] if guess else None) if isinstance(x, str))
+        if re.search(r"\bsamsung\b", makers, re.I):
+            return samsung.model_name(code)
+        if re.search(r"\bLG\b", makers):
+            return lg.model_name(code)
+        return None
+
     def _device_to_dict(d: Device, pve_nodes: list[str] | None = None) -> dict[str, object]:
         out: dict[str, object] = {
             "id": d.id,
@@ -599,7 +646,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         out["home_assistant"] = ha
         out["software"] = homeassistant.summary(ha) or fingerprint.summary(d.fingerprint)
         out["virtual_machine"] = _virtual_machine(d, pve_nodes or [])
-        out["model_name"] = apple.model_name(d.device_name)
+        out["model_name"] = _model_name(d.device_name, out)
         return out
 
     def fingerprint_devices(db: Session, device_ids: list[int], force: bool = False) -> int:
@@ -636,6 +683,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 continue
             d.fingerprint = results[ip]
             d.fingerprinted_at = now
+            _apply_identity(d)  # e.g. a Samsung TV's model number from its API
         db.commit()
         return len(due)
 
@@ -972,8 +1020,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                         current[k] = v
                 device.mdns_txt = current
 
-            if not _apply_home_assistant_identity(device, hostname):
-                _apply_apple_identity(device)
+            _apply_identity(device, hostname)
 
         else:
             # No mDNS data: fall back to hostname for display_name if empty.

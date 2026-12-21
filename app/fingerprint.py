@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import http.client
+import json
 import os
 import re
 import socket
@@ -22,6 +23,8 @@ import ssl
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+
+from . import samsung
 
 # port -> what usually listens there. Kept short: each port is a connection attempt per device.
 PORTS: dict[int, str] = {
@@ -32,6 +35,7 @@ PORTS: dict[int, str] = {
     5000: "Synology DSM / web app",
     5001: "Synology DSM (HTTPS)",
     8000: "Web app",
+    8001: "Samsung TV API",
     8006: "Proxmox VE",
     8007: "Proxmox Backup Server",
     8080: "HTTP (alternate)",
@@ -120,7 +124,7 @@ def _ssh_banner(ip: str, port: int) -> str | None:
     return line if line.startswith("SSH-") else None
 
 
-def _http_get(ip: str, port: int, tls: bool, path: str = "/") -> dict[str, object]:
+def _http_get(ip: str, port: int, tls: bool, path: str = "/", want_json: bool = False) -> dict[str, object]:
     """One GET; follows a couple of redirects that stay on this host and port."""
     result: dict[str, object] = {"tls": tls}
     for _ in range(MAX_REDIRECTS + 1):
@@ -152,6 +156,14 @@ def _http_get(ip: str, port: int, tls: bool, path: str = "/") -> dict[str, objec
             if target and target != path:
                 path = target
                 continue
+        if want_json:
+            try:
+                info = samsung.api_info(json.loads(body))
+            except ValueError:
+                info = None
+            if info:
+                result["samsung"] = info
+            break
         m = _TITLE.search(body)
         if not m:
             refresh = _META_REFRESH.search(body)
@@ -190,6 +202,12 @@ def probe_port(ip: str, port: int) -> dict[str, object] | None:
     if port == 22:
         banner = _ssh_banner(ip, port)
         return {"port": port, "banner": banner} if banner else {"port": port}
+    if port == samsung.API_PORT:
+        # Samsung TVs' device-info API: plain HTTP, JSON at a fixed path.
+        try:
+            return {"port": port, **_http_get(ip, port, False, samsung.API_PATH, want_json=True)}
+        except (OSError, http.client.HTTPException, ValueError):
+            return {"port": port}
     # Try TLS first (a plain-HTTP server rejects the handshake quickly), then plain HTTP.
     for tls in (True, False):
         try:
@@ -312,6 +330,8 @@ _RULES: list[tuple[str, object]] = [
     ("HP Embedded Web Server", _contains(_title, r"HP Embedded Web Server")),
     ("Google Cast", _google_cast),
     ("AirPlay receiver", _contains(_server, r"^AirTunes/")),
+    ("Samsung Smart TV", lambda p: (", ".join(x for x in ((p["samsung"].get("OS")), p["samsung"].get("resolution")) if x))
+        if isinstance(p.get("samsung"), dict) else None),
     ("TP-Link Kasa/Tapo", _contains(_server, r"^SHIP \d")),
 ]
 
@@ -375,7 +395,9 @@ def identify(fp: dict | None) -> dict[str, object]:
                 found[name] = {
                     "name": name,
                     "detail": detail,
-                    "reason": f"{_where(p)}: " + (", ".join(bits) if bits else "certificate"),
+                    "reason": f"{_where(p)}: " + (
+                        "device-info API" if p.get("samsung") else (", ".join(bits) if bits else "certificate")
+                    ),
                 }
     out["products"] = list(found.values())
     for p in ports:
