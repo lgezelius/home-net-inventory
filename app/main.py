@@ -832,9 +832,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         }
         template_name = "devices_table.html" if partial else "devices.html"
         return templates.TemplateResponse(
+            request,
             template_name,
             {
-                "request": request,
                 "devices": devices,
                 "limit": limit,
                 "count": len(devices),
