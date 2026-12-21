@@ -63,3 +63,25 @@ def lookup_vendor(mac: str | None) -> str | None:
         if name:
             return name
     return None
+
+
+# MAC prefixes that hypervisors assign to virtual machines' network cards.
+VM_PREFIXES: dict[str, str] = {
+    "BC2411": "Proxmox VE",
+    "525400": "QEMU/KVM",
+    "005056": "VMware",
+    "000C29": "VMware",
+    "000569": "VMware",
+    "080027": "VirtualBox",
+    "00155D": "Hyper-V",
+    "00163E": "Xen",
+    "001C42": "Parallels",
+}
+
+
+def virtual_platform(mac: str | None) -> str | None:
+    """'Proxmox VE' when the MAC is one a hypervisor gives its VMs, else None."""
+    if not mac:
+        return None
+    hexmac = _HEX.sub("", mac.upper())
+    return VM_PREFIXES.get(hexmac[:6])

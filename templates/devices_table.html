@@ -93,6 +93,10 @@
               {% if d.vendor %}likely {{ lm.name }}{% else %}{{ lm.name }} <span class="text-xs not-italic text-slate-500">(likely)</span>{% endif %}
             </div>
             {% endif %}
+            {% if d.virtual_machine %}
+            {% set vm = d.virtual_machine %}
+            <div class="text-xs text-slate-400" title="From {{ vm.reason }}">VM · {{ vm.platform }}{% if vm.host %} on {{ vm.host }}{% endif %}</div>
+            {% endif %}
           </td>
           <td class="px-4 py-3 text-sm text-slate-200">
             {% if d.last_seen %}

@@ -30,5 +30,5 @@ def _no_real_fingerprinting(monkeypatch):
     # Tests that exercise probing patch probe_hosts themselves.
     monkeypatch.setattr(
         "app.fingerprint.probe_hosts",
-        lambda ips, ports=None, workers=32: {ip: {"probed_at": "t", "ip": ip, "ports": []} for ip in ips},
+        lambda ips, ports=None, workers=32, **kw: {ip: {"probed_at": "t", "ip": ip, "ports": []} for ip in ips},
     )

@@ -109,3 +109,15 @@ shown, so new rules apply to old fingerprints without probing again.
 - "Probe now" on a device's page probes it immediately.
 - `make dev` scans nothing (empty CIDRs), so it never probes.
 - Tests stub `probe_hosts` (see `tests/conftest.py`), so they never touch the network.
+
+### Home Assistant and virtual machines
+
+- **Home Assistant:** `app/homeassistant.py` recognizes a Home Assistant host from its `_home-assistant`
+  announcement. Add-ons announce under container hostnames (`<8 hex>-<slug>`, `core-<slug>`); those
+  reveal the installed add-ons and are never used as the device's name.
+- **Add-on ports:** on Home Assistant hosts the fingerprint step also checks `ADDON_PORTS`
+  (MQTT, NUT, Wyoming, ...). On Home Assistant OS most add-on ports aren't exposed to the LAN, so
+  usually only a few show up.
+- **Virtual machines:** `vendors.virtual_platform()` recognizes hypervisor MAC prefixes (Proxmox VE's
+  BC:24:11, QEMU, VMware, ...). When exactly one Proxmox VE node has been fingerprinted, its VMs are
+  shown as "likely on <node>".

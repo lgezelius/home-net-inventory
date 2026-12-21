@@ -137,7 +137,7 @@ def test_probe_hosts_skips_closed_ports(monkeypatch, local_http):
 def probe_calls(monkeypatch):
     calls: list[list[str]] = []
 
-    def fake_probe(ips, ports=None, workers=32):
+    def fake_probe(ips, ports=None, workers=32, **kw):
         calls.append(list(ips))
         return {ip: PROXMOX | {"ip": ip} for ip in ips}
 

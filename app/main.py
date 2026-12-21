@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base, add_missing_columns
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -92,9 +92,11 @@ def _fill_vendors_and_fix_names(SessionLocal) -> None:
                 if _is_id_like(device.display_name):
                     device.display_name = device.friendly_name or device.device_name or device.hostname
                 names_fixed += 1
+            if _apply_home_assistant_identity(device):
+                names_fixed += 1
         db.commit()
         if vendors_filled or names_fixed:
-            print(f"Filled {vendors_filled} vendors; fixed {names_fixed} ID-like names", flush=True)
+            print(f"Filled {vendors_filled} vendors; fixed {names_fixed} names", flush=True)
     finally:
         db.close()
 
@@ -148,10 +150,13 @@ def _server_to_hostname(server: str | None) -> str | None:
 def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
     # Prefer a real hostname, otherwise derive from best-looking instance name.
     # ID-like hostnames (Matter devices use their MAC) say nothing, so skip them.
-    if hostname and not _is_id_like(hostname):
+    if hostname and not _is_id_like(hostname) and not homeassistant.is_addon_host(hostname):
         return hostname
     best: str | None = None
     for inst in instances:
+        # Home Assistant add-on containers ("d4953696-orb-homeassistant xjvyw._orb...").
+        if homeassistant.is_addon_host(inst.split("._", 1)[0]):
+            continue
         cand = _service_instance_to_friendly(inst)
         if not cand:
             continue
@@ -161,6 +166,37 @@ def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
         if best is None or len(cand) > len(best):
             best = cand
     return best
+
+
+def _apply_home_assistant_identity(device: Device, hostname: str | None = None) -> bool:
+    """Name a Home Assistant host after itself, not an add-on or its HomeKit Bridge.
+
+    Returns True if anything changed.
+    """
+    if not homeassistant.is_home_assistant(device.mdns_srv):
+        return False
+    before = (device.device_name, device.friendly_name, device.mdns_name, device.display_name)
+    machine = homeassistant.machine_hostname(device.mdns_srv)
+
+    def _not_its_name(name: str | None) -> bool:
+        return (
+            not name
+            or homeassistant.is_addon_host(name)
+            or _is_id_like(name)
+            or name.startswith("HASS Bridge")
+        )
+
+    # Only replace names that came from an add-on or the HomeKit Bridge: a Mac that also
+    # runs Home Assistant keeps its own model and name.
+    if _not_its_name(device.device_name):
+        device.device_name = "Home Assistant"
+    if _not_its_name(device.friendly_name):
+        device.friendly_name = None
+    if _not_its_name(device.mdns_name) and machine:
+        device.mdns_name = machine
+    if _not_its_name(device.display_name):
+        device.display_name = hostname or device.hostname or machine or "Home Assistant"
+    return before != (device.device_name, device.friendly_name, device.mdns_name, device.display_name)
 
 
 def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> FastAPI:
@@ -459,7 +495,28 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         missing.sort(key=tiebreak)
         return present + missing
 
-    def _device_to_dict(d: Device) -> dict[str, object]:
+    def _proxmox_nodes(db: Session) -> list[str]:
+        """Proxmox VE node names found by fingerprinting ("f3")."""
+        nodes = []
+        for fp in db.scalars(select(Device.fingerprint).where(Device.fingerprint.is_not(None))):
+            for prod in fingerprint.identify(fp)["products"]:
+                if prod["name"] == "Proxmox VE" and prod["detail"].startswith("node "):
+                    nodes.append(prod["detail"][len("node "):])
+        return sorted(set(nodes))
+
+    def _virtual_machine(d: Device, pve_nodes: list[str]) -> dict[str, object] | None:
+        platform = vendors.virtual_platform(d.mac)
+        if not platform:
+            return None
+        host = pve_nodes[0] if platform == "Proxmox VE" and len(pve_nodes) == 1 else None
+        return {
+            "platform": platform,
+            "host": host,
+            "hosts": pve_nodes if platform == "Proxmox VE" else [],
+            "reason": f"its MAC prefix {d.mac[:8]} is one {platform} assigns to virtual machines",
+        }
+
+    def _device_to_dict(d: Device, pve_nodes: list[str] | None = None) -> dict[str, object]:
         out: dict[str, object] = {
             "id": d.id,
             "mac": d.mac,
@@ -482,13 +539,17 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "inactive": _is_inactive(d),
         }
         out["likely_manufacturer"] = manufacturer.likely_manufacturer(out)
-        out["software"] = fingerprint.summary(d.fingerprint)
+        ha = homeassistant.detect(d.mdns_srv, d.fingerprint)
+        out["home_assistant"] = ha
+        out["software"] = homeassistant.summary(ha) or fingerprint.summary(d.fingerprint)
+        out["virtual_machine"] = _virtual_machine(d, pve_nodes or [])
         return out
 
     def fingerprint_devices(db: Session, device_ids: list[int], force: bool = False) -> int:
         """Probe devices whose fingerprint is missing or older than the interval. Returns how many."""
         cutoff = _utcnow() - timedelta(hours=settings.fingerprint_interval_hours)
         due: list[tuple[int, str]] = []
+        extra: dict[str, list[int]] = {}
         for d in db.scalars(select(Device).where(Device.id.in_(device_ids))):
             if not d.ip:
                 continue
@@ -497,11 +558,20 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 at = at.replace(tzinfo=timezone.utc)
             if force or at is None or at < cutoff:
                 due.append((d.id, d.ip))
+                # Add-ons that don't announce themselves are found by their ports.
+                if homeassistant.is_home_assistant(d.mdns_srv) or "Home Assistant" in (
+                    fingerprint.summary(d.fingerprint) or ""
+                ):
+                    extra[d.ip] = list(homeassistant.ADDON_PORTS)
         # End the read transaction: probing takes seconds and must not hold the database.
         db.commit()
         if not due:
             return 0
-        results = fingerprint.probe_hosts(sorted({ip for _id, ip in due}))
+        results = fingerprint.probe_hosts(
+            sorted({ip for _id, ip in due}),
+            extra_ports=extra,
+            check_only={p for p, (_name, http) in homeassistant.ADDON_PORTS.items() if not http},
+        )
         now = _utcnow()
         for device_id, ip in due:
             d = db.get(Device, device_id)
@@ -533,7 +603,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         devices = _sort_devices(devices, sort, direction)
         if limit and limit > 0:
             devices = devices[:limit]
-        return [_device_to_dict(d) for d in devices]
+        pve_nodes = _proxmox_nodes(db)
+        return [_device_to_dict(d, pve_nodes) for d in devices]
 
     def _decode_txt(props: dict[bytes, bytes] | None) -> dict[str, str]:
         if not props:
@@ -659,9 +730,11 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
                 for ip in ips:
                     rec = upsert_ip(ip)
-                    # Merge hostname
-                    if hostname and not rec.get("hostname"):
-                        rec["hostname"] = hostname
+                    # Merge hostname. The _workstation target is the machine's own name;
+                    # Home Assistant add-ons announce under their container hostnames.
+                    if hostname and not homeassistant.is_addon_host(hostname):
+                        if service_type == "_workstation._tcp.local." or not rec.get("hostname"):
+                            rec["hostname"] = hostname
 
                     # Merge service types (unique)
                     st = rec.get("service_types")
@@ -768,7 +841,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         # Update last-known mDNS identity/type signals on the Device.
         if mdns:
             best_name = mdns.get("best_name")
-            if _is_id_like(best_name):
+            if _is_id_like(best_name) or homeassistant.is_addon_host(best_name):
                 best_name = None
             txt = mdns.get("txt") if isinstance(mdns.get("txt"), dict) else {}
             model_name, friendly_name = _mdns_device_and_friendly(txt, best_name if isinstance(best_name, str) else None)
@@ -840,6 +913,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     if k not in current and isinstance(v, str):
                         current[k] = v
                 device.mdns_txt = current
+
+            _apply_home_assistant_identity(device, hostname)
 
         else:
             # No mDNS data: fall back to hostname for display_name if empty.
@@ -1014,7 +1089,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         d = db.scalar(select(Device).where(Device.id == device_id))
         if not d:
             raise HTTPException(status_code=404, detail="device not found")
-        return _device_to_dict(d)
+        return _device_to_dict(d, _proxmox_nodes(db))
 
     def _ui_scan_status() -> dict[str, object]:
         st = app.state.scan_state
@@ -1080,7 +1155,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             context["device"] = None
             return templates.TemplateResponse(request, "device_detail.html", context, status_code=404)
 
-        device = _device_to_dict(d)
+        device = _device_to_dict(d, _proxmox_nodes(db))
         srv = device.get("mdns_srv") or []
         types_with_srv = {r.get("service_type") for r in srv if isinstance(r, dict)}
         services = [
@@ -1118,6 +1193,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "matter": matter.decode(srv),
                 "printer": device_info.printer_info(srv, d.ip),
                 "fp": fingerprint.identify(d.fingerprint),
+                "ha": device["home_assistant"],
+                "vm": device["virtual_machine"],
                 "fp_ports": [
                     {**p, "label": fingerprint.PORTS.get(p.get("port"), "")}
                     for p in (d.fingerprint or {}).get("ports") or []

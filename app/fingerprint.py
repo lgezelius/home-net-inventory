@@ -199,9 +199,13 @@ def probe_port(ip: str, port: int) -> dict[str, object] | None:
     return {"port": port}
 
 
-def probe_host(ip: str, open_ports: list[int]) -> dict[str, object]:
+def probe_host(ip: str, open_ports: list[int], check_only: frozenset[int] | set[int] = frozenset()) -> dict[str, object]:
     ports = []
     for port in sorted(open_ports):
+        if port in check_only:
+            # Not a web port (MQTT, NUT, Wyoming): being open is the signal.
+            ports.append({"port": port})
+            continue
         try:
             info = probe_port(ip, port)
         except Exception:
@@ -211,10 +215,21 @@ def probe_host(ip: str, open_ports: list[int]) -> dict[str, object]:
     return {"probed_at": _now_iso(), "ip": ip, "ports": ports}
 
 
-def probe_hosts(ips: list[str], ports: list[int] | None = None, workers: int = 32) -> dict[str, dict[str, object]]:
-    """Fingerprint several hosts. Connect checks run in parallel, then each host's open ports are read."""
+def probe_hosts(
+    ips: list[str],
+    ports: list[int] | None = None,
+    workers: int = 32,
+    extra_ports: dict[str, list[int]] | None = None,
+    check_only: set[int] | frozenset[int] = frozenset(),
+) -> dict[str, dict[str, object]]:
+    """Fingerprint several hosts. Connect checks run in parallel, then each host's open ports are read.
+
+    extra_ports adds ports for particular hosts (add-on ports on Home Assistant hosts);
+    ports in check_only are only checked for being open.
+    """
     ports = ports or list(PORTS)
-    pairs = [(ip, p) for ip in ips for p in ports]
+    extra_ports = extra_ports or {}
+    pairs = [(ip, p) for ip in ips for p in sorted(set(ports) | set(extra_ports.get(ip, [])))]
     open_by_ip: dict[str, list[int]] = {ip: [] for ip in ips}
     if pairs:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -222,7 +237,7 @@ def probe_hosts(ips: list[str], ports: list[int] | None = None, workers: int = 3
                 if ok:
                     open_by_ip[ip].append(p)
     with ThreadPoolExecutor(max_workers=max(1, min(16, len(ips) or 1))) as pool:
-        results = list(pool.map(lambda ip: probe_host(ip, open_by_ip[ip]), ips))
+        results = list(pool.map(lambda ip: probe_host(ip, open_by_ip[ip], check_only), ips))
     return dict(zip(ips, results))
 
 

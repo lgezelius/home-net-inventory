@@ -61,6 +61,11 @@
                  sub=("Randomized (private) address" if randomized_mac else None)) }}
         {{ field("MAC vendor", d.vendor,
                  sub=("Randomized MACs have no registered vendor" if randomized_mac and not d.vendor else None)) }}
+        {% if vm %}
+          {{ field("Virtual machine",
+                   vm.platform ~ (", likely on " ~ vm.host if vm.host else (" (host one of " ~ vm.hosts|join(", ") ~ ")" if vm.hosts else "")),
+                   sub=("From " ~ vm.reason ~ ("; " ~ vm.host ~ " is the only Proxmox VE node found" if vm.host else ""))) }}
+        {% endif %}
         {% if d.likely_manufacturer %}
           {{ field("Likely manufacturer", d.likely_manufacturer.name,
                    sub=("From " ~ d.likely_manufacturer.reason ~ (" (weak signal)" if d.likely_manufacturer.strength == "weak" else ""))) }}
@@ -86,6 +91,42 @@
       </dl>
     </section>
   </div>
+
+  {% if ha %}
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <h2 class="text-sm font-semibold text-slate-300">Home Assistant</h2>
+      {% if ha.url %}<a href="{{ ha.url }}" target="_blank" rel="noopener" class="text-sm text-sky-400 hover:underline">Open {{ ha.url }}</a>{% endif %}
+    </div>
+    <div class="grid gap-x-8 lg:grid-cols-3 mt-2">
+      <dl class="divide-y divide-slate-800">
+        {{ field("Version", ha.version, sub="Home Assistant Core") }}
+        {{ field("Instance", ha.location_name) }}
+        {{ field("Install type", ha.os, sub=ha.os_reason) }}
+        {% if ha.hostname %}{{ field("Hostname", ha.hostname, mono=True) }}{% endif %}
+      </dl>
+      {% for title, items in [("Add-ons", ha.addons), ("Integrations", ha.integrations)] %}
+      <div>
+        <h3 class="text-xs uppercase tracking-wide text-slate-400 pt-2 pb-1">{{ title }}</h3>
+        {% if items %}
+        <ul class="divide-y divide-slate-800">
+          {% for a in items %}
+          <li class="py-2 text-sm text-slate-100">
+            {{ a.name }}{% if a.version %} <span class="text-slate-400">{{ a.version }}</span>{% endif %}
+            {% if a.likely %}<span class="text-xs text-slate-500">(likely)</span>{% endif %}
+            <div class="text-xs text-slate-400">Because {{ a.reason }}</div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="text-sm text-slate-400 py-2">None seen on the network</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <p class="text-xs text-slate-500 mt-3">
+      Only what shows on the network: add-ons with no port of their own, and cloud integrations, aren't visible here.
+    </p>
+  </section>
+  {% endif %}
 
   <section id="fingerprint" class="rounded-xl border border-slate-800 bg-slate-900/70">
     <div class="px-5 pt-5 pb-3 flex flex-wrap items-start justify-between gap-3">
@@ -197,6 +238,9 @@
   {% set m = matter %}
   <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
     <h2 class="text-sm font-semibold text-slate-300 mb-2">Matter</h2>
+    {% if ha and ha.matter_controller %}
+    <p class="text-xs text-slate-400 mb-2">This is Home Assistant's Matter controller (Matter Server), not a Matter device.</p>
+    {% endif %}
     <div class="grid gap-x-8 lg:grid-cols-2">
       <dl class="divide-y divide-slate-800">
         {{ field("Vendor",
