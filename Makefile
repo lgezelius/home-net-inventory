@@ -1,6 +1,6 @@
 
 
-.PHONY: test cov cov-html lock upgrade sync dev
+.PHONY: test cov cov-html lock upgrade sync dev matter-vendors
 
 # Run the full test suite
 
@@ -55,3 +55,8 @@ upgrade:
 sync:
 	uv pip sync --python .venv/bin/python requirements-dev.txt
 	uv pip install --python .venv/bin/python --no-deps -e .
+
+# Refresh the Matter vendor-ID -> name list from the CSA's public registry (DCL)
+
+matter-vendors:
+	.venv/bin/python scripts/update_matter_vendors.py

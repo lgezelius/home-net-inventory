@@ -4,6 +4,10 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends nmap && \
     rm -rf /var/lib/apt/lists/*
 
+# Debian's nmap ships an old MAC-prefix (vendor) list; replace it with nmap's current one.
+COPY docker/update_mac_prefixes.py /tmp/
+RUN python /tmp/update_mac_prefixes.py && rm /tmp/update_mac_prefixes.py
+
 WORKDIR /app
 
 # Install the exact library versions from the lock file. This layer is cached

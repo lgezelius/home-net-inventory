@@ -85,3 +85,8 @@ To upgrade everything to the latest versions:
 Then run `./update` on the VM. The container is rebuilt with the same versions you tested.
 
 If you add or change a dependency in pyproject.toml, run `make lock` (or `make upgrade`) and commit the lock files with it.
+
+## Vendor data
+
+- MAC vendors: the Docker build replaces Debian's old nmap MAC-prefix list with nmap's current one (docker/update_mac_prefixes.py). The app also looks up vendors nmap didn't report (app/vendors.py). Locally it uses Homebrew's nmap list.
+- Matter vendor IDs: app/data/matter_vendors.json comes from the CSA's public registry (DCL). Refresh it occasionally with `make matter-vendors` and commit the result.

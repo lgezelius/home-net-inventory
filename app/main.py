@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records
+from . import mdns_records, matter, vendors
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -30,24 +30,62 @@ from zeroconf import Zeroconf, ServiceBrowser
 INACTIVE_AFTER = timedelta(days=30)
 
 
+_MAC_LIKE = re.compile(r"[0-9A-F]{12}", re.IGNORECASE)
+
+
+def _is_mac_like(name: object) -> bool:
+    """Names that are just a MAC in hex, e.g. Matter hostnames like '105A95848FA1'."""
+    return isinstance(name, str) and bool(_MAC_LIKE.fullmatch(name.strip().removesuffix(".local").removesuffix(".")))
+
+
 def _compact_legacy_mdns_records(SessionLocal) -> None:
-    """Shrink SRV records stored before per-service merging (one-time, idempotent)."""
+    """Bring stored mDNS service records up to the current format (idempotent).
+
+    Collapses old append-only records and subtype copies (e.g. Matter's _V/_T/_L
+    labels) into one entry per service.
+    """
     db = SessionLocal()
     try:
         changed = 0
         for device in db.scalars(select(Device)).all():
-            if not mdns_records.needs_normalizing(device.mdns_srv):
+            if not mdns_records.needs_compaction(device.mdns_srv):
                 continue
-            entries = mdns_records.normalize_legacy(device.mdns_srv, device.first_seen, device.last_seen)
+            entries = mdns_records.compact(device.mdns_srv, device.first_seen, device.last_seen)
             device.mdns_srv = entries
             device.mdns_instances = mdns_records.stable_instances(entries)
-            device.mdns_service_types = sorted(
-                set(mdns_records.service_types(entries)) | set(device.mdns_service_types or [])
+            device.mdns_service_types = mdns_records.base_service_types(
+                mdns_records.service_types(entries) + list(device.mdns_service_types or [])
             )
             db.commit()
             changed += 1
         if changed:
             print(f"Compacted mDNS service records for {changed} devices", flush=True)
+    finally:
+        db.close()
+
+
+def _fill_vendors_and_fix_names(SessionLocal) -> None:
+    """Fill vendors nmap missed and replace MAC-like names (idempotent)."""
+    db = SessionLocal()
+    try:
+        vendors_filled = names_fixed = 0
+        for device in db.scalars(select(Device)).all():
+            if not device.vendor:
+                v = vendors.lookup_vendor(device.mac)
+                if v:
+                    device.vendor = v
+                    vendors_filled += 1
+            if any(_is_mac_like(n) for n in (device.display_name, device.device_name, device.friendly_name)):
+                if _is_mac_like(device.device_name):
+                    device.device_name = None
+                if _is_mac_like(device.friendly_name):
+                    device.friendly_name = None
+                if _is_mac_like(device.display_name):
+                    device.display_name = device.friendly_name or device.device_name or device.hostname
+                names_fixed += 1
+        db.commit()
+        if vendors_filled or names_fixed:
+            print(f"Filled {vendors_filled} vendors; fixed {names_fixed} MAC-like names", flush=True)
     finally:
         db.close()
 
@@ -101,6 +139,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         "_ipps._tcp": "Internet Printing Protocol over TLS",
         "_ippusb._tcp": "Internet Printing Protocol over USB",
         "_matter._tcp": "Matter (IP)",
+        "_matterc._udp": "Matter (pairing mode)",
         "_meshcop._udp": "Thread Mesh Commissioning",
         "_orb._tcp": "Orb Sensor",
         "_pdl-datastream._tcp": "Printer Data Stream",
@@ -132,6 +171,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
     Base.metadata.create_all(bind=engine)
     _compact_legacy_mdns_records(SessionLocal)
+    _fill_vendors_and_fix_names(SessionLocal)
 
     app.state.engine = engine
     app.state.SessionLocal = SessionLocal
@@ -457,7 +497,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
     def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
         # Prefer a real hostname, otherwise derive from best-looking instance name.
-        if hostname:
+        # MAC-like hostnames (Matter devices use their MAC) say nothing, so skip them.
+        if hostname and not _is_mac_like(hostname):
             return hostname
         best: str | None = None
         for inst in instances:
@@ -642,6 +683,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         mdns: dict[str, object] | None = None,
     ) -> Device:
         mac = _normalize_mac(mac)
+        # nmap's prefix list can lag; fall back to our own lookup.
+        vendor = vendor or vendors.lookup_vendor(mac)
 
         device = None
 
@@ -660,8 +703,12 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         # Update last-known mDNS identity/type signals on the Device.
         if mdns:
             best_name = mdns.get("best_name")
+            if _is_mac_like(best_name):
+                best_name = None
             txt = mdns.get("txt") if isinstance(mdns.get("txt"), dict) else {}
             model_name, friendly_name = _mdns_device_and_friendly(txt, best_name if isinstance(best_name, str) else None)
+            model_name = None if _is_mac_like(model_name) else model_name
+            friendly_name = None if _is_mac_like(friendly_name) else friendly_name
             if isinstance(best_name, str) and best_name:
                 if not device.mdns_name:
                     device.mdns_name = best_name
@@ -683,17 +730,19 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             )
             if preferred_display:
                 device.display_name = preferred_display
+            elif _is_mac_like(device.display_name) and hostname:
+                device.display_name = hostname
             # One entry per service (latest port/TXT), expiring after 30 days unseen.
             stored_srv = device.mdns_srv or []
-            if mdns_records.needs_normalizing(stored_srv):
-                stored_srv = mdns_records.normalize_legacy(stored_srv, device.first_seen, device.last_seen)
+            if mdns_records.needs_compaction(stored_srv):
+                stored_srv = mdns_records.compact(stored_srv, device.first_seen, device.last_seen)
             srv = mdns.get("srv") if isinstance(mdns.get("srv"), list) else []
             merged_srv = mdns_records.merge_scan(stored_srv, srv, now=_utcnow())
             device.mdns_srv = merged_srv
 
             stypes = mdns.get("service_types") if isinstance(mdns.get("service_types"), list) else []
-            device.mdns_service_types = sorted(
-                set(mdns_records.service_types(merged_srv)) | {str(x) for x in stypes if x}
+            device.mdns_service_types = mdns_records.base_service_types(
+                mdns_records.service_types(merged_srv) + [str(x) for x in stypes if x]
             )
 
             inst = mdns.get("instances") if isinstance(mdns.get("instances"), list) else []
@@ -954,6 +1003,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "txt": r.get("txt") or {},
                 "last_seen": r.get("last_seen"),
                 "seen_count": r.get("seen_count"),
+                "subtypes": r.get("subtypes") or [],
             }
             for r in srv
             if isinstance(r, dict)
@@ -974,6 +1024,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "device": device,
                 "randomized_mac": _is_randomized_mac(d.mac),
                 "inactive_days": INACTIVE_AFTER.days,
+                "matter": matter.decode(srv),
                 "hardware_ids": [
                     {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
                     for h in mdns_records.hardware_ids(srv)

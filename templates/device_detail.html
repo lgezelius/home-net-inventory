@@ -76,6 +76,50 @@
     </section>
   </div>
 
+  {% if matter %}
+  {% set m = matter %}
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <h2 class="text-sm font-semibold text-slate-300 mb-2">Matter</h2>
+    <div class="grid gap-x-8 lg:grid-cols-2">
+      <dl class="divide-y divide-slate-800">
+        {{ field("Vendor",
+                 (m.vendor_name or "Unknown vendor") ~ (" (ID " ~ m.vendor_id ~ ")") if m.vendor_id is not none else None) }}
+        {% if m.product_id is not none %}{{ field("Product ID", m.product_id, mono=True) }}{% endif %}
+        {{ field("Device type",
+                 ((m.device_type_name or "Unknown type") ~ " (" ~ "0x%04X"|format(m.device_type) ~ ")") if m.device_type is not none else None) }}
+        {% if m.device_name %}{{ field("Device name", m.device_name) }}{% endif %}
+      </dl>
+      <dl class="divide-y divide-slate-800">
+        <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+          <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">Paired with</dt>
+          <dd class="text-sm text-slate-100">
+            {% if m.fabrics %}
+              {{ m.fabrics|length }} controller{{ "" if m.fabrics|length == 1 else "s" }}
+              <ul class="mt-1 space-y-0.5 text-xs text-slate-400">
+                {% for f in m.fabrics %}
+                <li><span class="font-mono">fabric {{ f.fabric_id }}</span>{% if f.node_id %}, node <span class="font-mono">{{ f.node_id }}</span>{% endif %}
+                  {% if f.last_seen %}· <span data-dt="{{ f.last_seen }}">{{ f.last_seen }}</span>{% endif %}</li>
+                {% endfor %}
+              </ul>
+            {% else %}Not paired (no operational records seen){% endif %}
+          </dd>
+        </div>
+        <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+          <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">Pairing mode</dt>
+          <dd class="text-sm text-slate-100">
+            {% if m.pairing_last_seen %}Last open <span data-dt="{{ m.pairing_last_seen }}">{{ m.pairing_last_seen }}</span>{% else %}Not seen{% endif %}
+            {% if m.long_discriminator is not none %}<div class="text-xs text-slate-400">Discriminator {{ m.long_discriminator }}</div>{% endif %}
+          </dd>
+        </div>
+      </dl>
+    </div>
+    <p class="mt-2 text-xs text-slate-500">
+      A controller is a smart-home app or hub (Apple Home, Google Home, Alexa, the vendor's app…) the device is paired with.
+      Matter doesn't say which one each fabric ID belongs to.
+    </p>
+  </section>
+  {% endif %}
+
   <section class="rounded-xl border border-slate-800 bg-slate-900/70">
     <h2 class="px-5 pt-5 pb-3 text-sm font-semibold text-slate-300">
       Services <span class="font-normal text-slate-500">({{ services|length + other_service_types|length }})</span>
@@ -98,6 +142,7 @@
             <td class="px-5 py-2 align-top">
               <div class="text-slate-100">{{ s.label }}</div>
               <div class="text-xs text-slate-500 font-mono">{{ s.type }}</div>
+              {% if s.subtypes %}<div class="text-xs text-slate-500 font-mono">subtypes: {{ s.subtypes|join(", ") }}</div>{% endif %}
             </td>
             <td class="px-5 py-2 text-slate-200 break-all align-top">
               {% if s.ephemeral %}

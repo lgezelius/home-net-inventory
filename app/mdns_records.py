@@ -12,6 +12,7 @@ Each entry in ``Device.mdns_srv`` describes one service the device advertises:
         "first_seen": "2026-...", # ISO-8601 UTC
         "last_seen": "2026-...",
         "seen_count": 42,         # scans in which it was seen
+        "subtypes": ["_V4488"],   # optional: subtype labels seen on this service
     }
 
 Two kinds of churn used to make records pile up: services that pick a new port
@@ -66,12 +67,25 @@ def _parse(ts: object) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def split_service_type(service_type: str | None) -> tuple[str | None, str | None]:
+    """'_V4488._sub._matterc._udp.local.' -> ('_matterc._udp.local.', '_V4488').
+
+    A subtype is a label on a service (used for filtering), not a separate
+    service, so entries are stored under the base type with their subtypes.
+    """
+    if service_type and "._sub." in service_type:
+        sub, base = service_type.split("._sub.", 1)
+        return base, sub
+    return service_type, None
+
+
 def instance_label(instance: str | None, service_type: str | None) -> str | None:
     """'Dawn’s iMac._airplay._tcp.local.' -> 'Dawn’s iMac'."""
     if not instance:
         return None
-    if service_type and instance.endswith("." + service_type):
-        return instance[: -(len(service_type) + 1)]
+    base, _ = split_service_type(service_type)
+    if base and instance.endswith("." + base):
+        return instance[: -(len(base) + 1)]
     return instance
 
 
@@ -140,6 +154,66 @@ def needs_normalizing(records: list[dict] | None) -> bool:
     return any(isinstance(r, dict) and "last_seen" not in r for r in records or [])
 
 
+def collapse_subtypes(entries: list[dict] | None) -> list[dict]:
+    """Fold subtype entries into their base service and re-check random IDs.
+
+    Merges entries that land on the same key: subtype copies of one instance
+    (same announcement, so the highest scan count), and random-ID instances of
+    one type (separate announcements, so counts add up).
+    """
+    by_instance: dict[tuple[str, str], dict] = {}
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        base, sub = split_service_type(e.get("service_type"))
+        e = dict(e)
+        e["service_type"] = base
+        e["ephemeral"] = is_ephemeral_instance(e.get("instance"), base)
+        subs = set(e.get("subtypes") or []) | ({sub} if sub else set())
+        k = (base or "", e.get("instance") or "")
+        cur = by_instance.get(k)
+        if cur:
+            subs |= set(cur.get("subtypes") or [])
+            newest = e if (e.get("last_seen") or "") >= (cur.get("last_seen") or "") else cur
+            merged = dict(newest)
+            merged["first_seen"] = min(filter(None, [cur.get("first_seen"), e.get("first_seen")]), default=None)
+            merged["seen_count"] = max(int(cur.get("seen_count") or 0), int(e.get("seen_count") or 0))
+            e = merged
+        if subs:
+            e["subtypes"] = sorted(subs)
+        by_instance[k] = e
+
+    out: dict[tuple[str, str], dict] = {}
+    for e in by_instance.values():
+        k = _key(e)
+        cur = out.get(k)
+        if cur:
+            newest = dict(e if (e.get("last_seen") or "") >= (cur.get("last_seen") or "") else cur)
+            newest["first_seen"] = min(filter(None, [cur.get("first_seen"), e.get("first_seen")]), default=None)
+            newest["seen_count"] = int(cur.get("seen_count") or 0) + int(e.get("seen_count") or 0)
+            subs = set(cur.get("subtypes") or []) | set(e.get("subtypes") or [])
+            if subs:
+                newest["subtypes"] = sorted(subs)
+            e = newest
+        out[k] = e
+    return sorted(out.values(), key=lambda e: (e.get("service_type") or "", e.get("instance") or ""))
+
+
+def compact(records: list[dict] | None, first_seen: datetime | None, last_seen: datetime | None) -> list[dict]:
+    """Bring stored records up to the current format (idempotent)."""
+    return collapse_subtypes(normalize_legacy(records, first_seen, last_seen))
+
+
+def needs_compaction(records: list[dict] | None) -> bool:
+    if not records:
+        return False
+    if needs_normalizing(records):
+        return True
+    return collapse_subtypes(records) != sorted(
+        records, key=lambda e: (e.get("service_type") or "", e.get("instance") or "")
+    )
+
+
 def merge_scan(
     existing: list[dict] | None,
     scanned: list[dict] | None,
@@ -153,13 +227,13 @@ def merge_scan(
     service type then instance.
     """
     now_iso = _iso(now)
-    merged: dict[tuple[str, str], dict] = {_key(e): dict(e) for e in existing or [] if isinstance(e, dict)}
+    merged: dict[tuple[str, str], dict] = {_key(e): dict(e) for e in collapse_subtypes(existing)}
     seen_this_scan: set[tuple[str, str]] = set()
 
     for s in scanned or []:
         if not isinstance(s, dict):
             continue
-        stype = s.get("service_type")
+        stype, sub = split_service_type(s.get("service_type"))
         instance = s.get("instance")
         ephemeral = is_ephemeral_instance(instance, stype)
         k = _key({"service_type": stype, "instance": instance, "ephemeral": ephemeral})
@@ -167,6 +241,8 @@ def merge_scan(
         if k not in seen_this_scan:
             entry["seen_count"] = int(entry.get("seen_count") or 0) + 1
             seen_this_scan.add(k)
+        if sub:
+            entry["subtypes"] = sorted(set(entry.get("subtypes") or []) | {sub})
         entry.update(
             {
                 "service_type": stype,
@@ -190,6 +266,11 @@ def merge_scan(
 
 def service_types(entries: list[dict] | None) -> list[str]:
     return sorted({e["service_type"] for e in entries or [] if e.get("service_type")})
+
+
+def base_service_types(types: list[str] | None) -> list[str]:
+    """Service type names with subtypes folded into their base type."""
+    return sorted({split_service_type(str(t))[0] for t in types or [] if t})
 
 
 def stable_instances(entries: list[dict] | None) -> list[str]:
