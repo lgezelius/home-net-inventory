@@ -90,5 +90,5 @@ def test_scan_keeps_real_names(monkeypatch, client):
     client.app.state.background_scanner_enabled = False
     assert client.post("/scan?sync=1").status_code == 200
     d = client.get("/devices").json()[0]
-    assert d["display_name"] == "Dawns-iMac"
+    assert d["display_name"] == "Dawn's iMac"  # the name she gave it, from AirPlay
     assert d["device_name"] == "iMac20,1"

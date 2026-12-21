@@ -208,8 +208,9 @@ def test_mac_that_also_runs_home_assistant_keeps_its_name(app):
     main._fill_vendors_and_fix_names(SessionLocal)
     with SessionLocal() as db:
         d = db.query(Device).one()
+        # Named as an Apple device (rebuilt from its hostname here), never "Home Assistant".
         assert (d.display_name, d.device_name, d.mdns_name) == (
-            "Larrys-MacBook-Pro-14.lan", "MacBookPro18,3", "Larrys-MacBook-Pro-14")
+            "Larry's MacBook Pro 14", "MacBookPro18,3", "Larrys-MacBook-Pro-14")
 
 
 def test_names_stay_put_when_workstation_record_is_missed(monkeypatch, client):

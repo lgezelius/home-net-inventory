@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base, add_missing_columns
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -94,6 +94,8 @@ def _fill_vendors_and_fix_names(SessionLocal) -> None:
                 names_fixed += 1
             if _apply_home_assistant_identity(device):
                 names_fixed += 1
+            elif _apply_apple_identity(device):
+                names_fixed += 1
         db.commit()
         if vendors_filled or names_fixed:
             print(f"Filled {vendors_filled} vendors; fixed {names_fixed} names", flush=True)
@@ -155,7 +157,7 @@ def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
     best: str | None = None
     for inst in instances:
         # Home Assistant add-on containers ("d4953696-orb-homeassistant xjvyw._orb...").
-        if homeassistant.is_addon_host(inst.split("._", 1)[0]):
+        if homeassistant.is_addon_host(inst.split("._", 1)[0]) or "._orb._tcp" in inst:
             continue
         cand = _service_instance_to_friendly(inst)
         if not cand:
@@ -209,6 +211,48 @@ def _apply_home_assistant_identity(device: Device, hostname: str | None = None) 
     if _not_its_name(device.display_name):
         device.display_name = hostname or device.hostname or machine or "Home Assistant"
     return before != (device.device_name, device.friendly_name, device.mdns_name, device.display_name)
+
+
+def _is_apple(device: Device) -> bool:
+    if (device.vendor or "").startswith("Apple"):
+        return True
+    guess = manufacturer.infer({
+        "mdns_srv": device.mdns_srv,
+        "mdns_service_types": device.mdns_service_types,
+        "hostname": device.hostname,
+        "display_name": device.display_name,
+        "mdns_name": device.mdns_name,
+        "friendly_name": device.friendly_name,
+    })
+    return bool(guess and guess["name"] == "Apple")
+
+
+def _apply_apple_identity(device: Device) -> bool:
+    """Name an Apple device the way its owner did ("Larry's iPhone 16 Pro").
+
+    Uses the name it announces for AirPlay, Companion Link, ...; without one, rebuilds
+    it from the hostname ("Larrys-Apple-Watch" -> "Larry's Apple Watch"). The model
+    identifier ("MacBookPro18,3") goes in device_name. Returns True if anything changed.
+    """
+    if not _is_apple(device):
+        return False
+    before = (device.display_name, device.friendly_name, device.device_name)
+    name = apple.name_from_services(device.mdns_srv)
+    if name:
+        device.friendly_name = name
+        device.display_name = name
+    else:
+        source = device.mdns_name if device.mdns_name and not _is_id_like(device.mdns_name) else device.hostname
+        rebuilt = apple.name_from_hostname(source)
+        if rebuilt:
+            device.display_name = rebuilt
+    ident = apple.identifier_from_services(device.mdns_srv)
+    if ident:
+        device.device_name = ident
+    elif device.device_name and not apple.is_identifier(device.device_name):
+        # A name copied into the model field ("Larrys-iPad-3"), not a model.
+        device.device_name = None
+    return before != (device.display_name, device.friendly_name, device.device_name)
 
 
 def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> FastAPI:
@@ -555,6 +599,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         out["home_assistant"] = ha
         out["software"] = homeassistant.summary(ha) or fingerprint.summary(d.fingerprint)
         out["virtual_machine"] = _virtual_machine(d, pve_nodes or [])
+        out["model_name"] = apple.model_name(d.device_name)
         return out
 
     def fingerprint_devices(db: Session, device_ids: list[int], force: bool = False) -> int:
@@ -744,7 +789,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     rec = upsert_ip(ip)
                     # Merge hostname. The _workstation target is the machine's own name;
                     # Home Assistant add-ons announce under their container hostnames.
-                    if hostname and not homeassistant.is_addon_host(hostname):
+                    # The Orb app announces under its own made-up hostname ("localhost-j75vz").
+                    if hostname and not homeassistant.is_addon_host(hostname) and service_type != "_orb._tcp.local.":
                         if service_type == "_workstation._tcp.local." or not rec.get("hostname"):
                             rec["hostname"] = hostname
 
@@ -926,7 +972,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                         current[k] = v
                 device.mdns_txt = current
 
-            _apply_home_assistant_identity(device, hostname)
+            if not _apply_home_assistant_identity(device, hostname):
+                _apply_apple_identity(device)
 
         else:
             # No mDNS data: fall back to hostname for display_name if empty.

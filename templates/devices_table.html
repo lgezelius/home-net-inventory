@@ -70,6 +70,7 @@
         <tr class="hover:bg-slate-800/50 cursor-pointer {{ 'opacity-50 hover:opacity-80' if d.inactive else '' }}" data-href="/ui/devices/{{ d.id }}">
           <td class="px-4 py-3">
             <a href="/ui/devices/{{ d.id }}" class="text-sm font-semibold text-slate-50 hover:text-sky-300 hover:underline">{{ d.display_name or "—" }}</a>
+            {% if d.model_name %}<div class="text-xs text-slate-400">{{ d.model_name }}</div>{% endif %}
             {% if d.software %}<div class="text-xs text-emerald-300/90">{{ d.software }}</div>{% endif %}
           </td>
           <td class="px-4 py-3">

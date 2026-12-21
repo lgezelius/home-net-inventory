@@ -39,7 +39,11 @@
         {{ field("Name", d.display_name) }}
         {{ field("Friendly name", d.friendly_name) }}
         {{ field("mDNS name", d.mdns_name) }}
-        {{ field("Device", d.device_name) }}
+        {% if d.model_name %}
+          {{ field("Device", d.model_name, sub=d.device_name) }}
+        {% else %}
+          {{ field("Device", d.device_name) }}
+        {% endif %}
         {% if fp.products %}
           {{ field("Identified as", fp.products|map(attribute="name")|join(", "),
                    sub=("Found by probing its ports" ~ ("; OS: " ~ fp.os if fp.os else ""))) }}
