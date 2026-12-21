@@ -165,11 +165,11 @@ def test_pages_show_home_assistant_and_vm_host(monkeypatch, client):
     assert ">Home Assistant</h2>" in page
     assert "2026.12.3" in page
     assert "ESPHome Device Builder" in page and "HomeKit Bridge" in page
-    assert "Proxmox VE, likely on f3" in page
+    assert "Proxmox VE guest (VM or container), likely on f3" in page
     assert "Home Assistant&#39;s Matter controller" in page or "Home Assistant's Matter controller" in page
 
     listing = client.get("/ui/devices").text
-    assert "VM · Proxmox VE on f3" in listing
+    assert "Guest · Proxmox VE on f3" in listing
     assert "Home Assistant 2026.12.3" in listing
 
 
@@ -243,3 +243,10 @@ def test_startup_repairs_esphome_name(app):
     with SessionLocal() as db:
         d = db.query(Device).one()
         assert (d.display_name, d.friendly_name) == ("homeassistant.lan", None)
+
+
+def test_guest_kind():
+    assert vendors.guest_kind("Proxmox VE") == "VM or container"
+    assert vendors.guest_kind("Xen or LXD/Incus") == "VM or container"
+    assert vendors.guest_kind("VMware") == "VM"
+    assert vendors.guest_kind(None) is None

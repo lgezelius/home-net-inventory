@@ -131,8 +131,8 @@
         {{ field("MAC vendor", d.vendor,
                  sub=("Randomized MACs have no registered vendor" if randomized_mac and not d.vendor else None)) }}
         {% if vm %}
-          {{ field("Virtual machine",
-                   vm.platform ~ (", likely on " ~ vm.host if vm.host else (" (host one of " ~ vm.hosts|join(", ") ~ ")" if vm.hosts else "")),
+          {{ field("Guest",
+                   vm.platform ~ " guest (" ~ vm.kind ~ ")" ~ (", likely on " ~ vm.host if vm.host else (" (host one of " ~ vm.hosts|join(", ") ~ ")" if vm.hosts else "")),
                    sub=("From " ~ vm.reason ~ ("; " ~ vm.host ~ " is the only Proxmox VE node found" if vm.host else ""))) }}
         {% endif %}
         {% if d.likely_manufacturer %}

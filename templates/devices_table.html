@@ -98,7 +98,7 @@
             {% endif %}
             {% if d.virtual_machine %}
             {% set vm = d.virtual_machine %}
-            <div class="text-xs text-slate-400" title="From {{ vm.reason }}">VM · {{ vm.platform }}{% if vm.host %} on {{ vm.host }}{% endif %}</div>
+            <div class="text-xs text-slate-400" title="From {{ vm.reason }}">Guest · {{ vm.platform }}{% if vm.host %} on {{ vm.host }}{% endif %}</div>
             {% endif %}
           </td>
           <td class="px-4 py-3 text-sm text-slate-200">

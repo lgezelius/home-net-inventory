@@ -624,7 +624,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "platform": platform,
             "host": host,
             "hosts": pve_nodes if platform == "Proxmox VE" else [],
-            "reason": f"its MAC prefix {d.mac[:8]} is one {platform} assigns to virtual machines",
+            "kind": vendors.guest_kind(platform),
+            "reason": f"its MAC prefix {d.mac[:8]} is one {platform} gives its "
+            + ("VMs and containers" if vendors.guest_kind(platform) == "VM or container" else "VMs"),
         }
 
     def _model_name(code: str | None, out: dict[str, object]) -> str | None:

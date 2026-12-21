@@ -65,7 +65,7 @@ def lookup_vendor(mac: str | None) -> str | None:
     return None
 
 
-# MAC prefixes that hypervisors assign to virtual machines' network cards.
+# MAC prefixes that hypervisors give their guests' network cards: prefix -> platform.
 VM_PREFIXES: dict[str, str] = {
     "BC2411": "Proxmox VE",
     "525400": "QEMU/KVM",
@@ -74,14 +74,23 @@ VM_PREFIXES: dict[str, str] = {
     "000569": "VMware",
     "080027": "VirtualBox",
     "00155D": "Hyper-V",
-    "00163E": "Xen",
+    "00163E": "Xen or LXD/Incus",
     "001C42": "Parallels",
 }
 
+# Platforms whose guests can be containers as well as VMs; a scan can't tell which.
+CONTAINER_PLATFORMS = {"Proxmox VE", "Xen or LXD/Incus"}
+
 
 def virtual_platform(mac: str | None) -> str | None:
-    """'Proxmox VE' when the MAC is one a hypervisor gives its VMs, else None."""
+    """'Proxmox VE' when the MAC is one a hypervisor gives its guests, else None."""
     if not mac:
         return None
     hexmac = _HEX.sub("", mac.upper())
     return VM_PREFIXES.get(hexmac[:6])
+
+
+def guest_kind(platform: str | None) -> str | None:
+    if not platform:
+        return None
+    return "VM or container" if platform in CONTAINER_PLATFORMS else "VM"
