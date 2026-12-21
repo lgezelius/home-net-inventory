@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+
+{% macro field(label, value, mono=False, sub=None) -%}
+  <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+    <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">{{ label }}</dt>
+    <dd class="text-sm text-slate-100 break-words {{ 'font-mono' if mono else '' }}">
+      {{ value if (value is defined and value not in (None, "")) else "—" }}
+      {% if sub %}<div class="text-xs text-slate-400 font-sans">{{ sub }}</div>{% endif %}
+    </dd>
+  </div>
+{%- endmacro %}
+
+{% block header_actions %}
+  <a id="back-link" href="/ui/devices"
+     class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-100 hover:border-slate-500 hover:bg-slate-700">
+    ← All devices
+  </a>
+{% endblock %}
+
+{% block main %}
+<main class="mx-auto max-w-[1400px] px-4 py-6 space-y-6">
+  {% if not device %}
+    <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-6 text-slate-300">
+      No device with that ID. It may have been removed.
+    </section>
+  {% else %}
+  {% set d = device %}
+
+  <div class="grid gap-6 lg:grid-cols-3">
+    <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <h2 class="text-sm font-semibold text-slate-300 mb-2">Identity</h2>
+      <dl class="divide-y divide-slate-800">
+        {{ field("Name", d.display_name) }}
+        {{ field("Friendly name", d.friendly_name) }}
+        {{ field("mDNS name", d.mdns_name) }}
+        {{ field("Device", d.device_name) }}
+        {% if d.mdns_txt and d.mdns_txt.model and d.mdns_txt.model != d.device_name %}
+          {{ field("Model", d.mdns_txt.model) }}
+        {% endif %}
+      </dl>
+    </section>
+
+    <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <h2 class="text-sm font-semibold text-slate-300 mb-2">Network</h2>
+      <dl class="divide-y divide-slate-800">
+        {{ field("IP", d.ip, mono=True) }}
+        {{ field("Hostname", d.hostname) }}
+        {{ field("MAC", d.mac, mono=True,
+                 sub=("Randomized (private) address" if randomized_mac else None)) }}
+        {{ field("MAC vendor", d.vendor) }}
+      </dl>
+    </section>
+
+    <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <h2 class="text-sm font-semibold text-slate-300 mb-2">Seen</h2>
+      <dl class="divide-y divide-slate-800">
+        <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+          <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">First seen</dt>
+          <dd class="text-sm text-slate-100">{% if d.first_seen %}<span data-dt="{{ d.first_seen }}">{{ d.first_seen }}</span>{% else %}—{% endif %}</dd>
+        </div>
+        <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+          <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">Last seen</dt>
+          <dd class="text-sm text-slate-100">{% if d.last_seen %}<span data-dt="{{ d.last_seen }}">{{ d.last_seen }}</span>{% else %}—{% endif %}</dd>
+        </div>
+        {{ field("Record ID", d.id, mono=True) }}
+      </dl>
+    </section>
+  </div>
+
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70">
+    <h2 class="px-5 pt-5 pb-3 text-sm font-semibold text-slate-300">
+      Services <span class="font-normal text-slate-500">({{ services|length + other_service_types|length }})</span>
+    </h2>
+    {% if services %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left text-xs uppercase tracking-wide text-slate-400 border-y border-slate-800">
+            <th class="px-5 py-2">Service</th>
+            <th class="px-5 py-2">Latest instance</th>
+            <th class="px-5 py-2">Target</th>
+            <th class="px-5 py-2 text-right">Latest port</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800">
+          {% for s in services %}
+          <tr>
+            <td class="px-5 py-2 align-top">
+              <div class="text-slate-100">{{ s.label }}</div>
+              <div class="text-xs text-slate-500 font-mono">{{ s.type }}</div>
+            </td>
+            <td class="px-5 py-2 text-slate-200 break-all align-top">
+              {{ s.instance or "—" }}
+              {% if s.count > 1 %}
+              <details class="mt-1">
+                <summary class="cursor-pointer text-xs text-slate-400 hover:text-slate-200">
+                  {{ s.count }} records{% if s.instances > 1 %}, {{ s.instances }} instances{% endif %} seen over time
+                </summary>
+                <table class="mt-1 text-xs font-mono text-slate-400">
+                  {% for h in s.history %}
+                  <tr><td class="pr-4 break-all">{{ h.instance or "—" }}</td><td class="pr-4">{{ h.target or "—" }}</td><td class="text-right">{{ h.port if h.port is not none else "—" }}</td></tr>
+                  {% endfor %}
+                </table>
+                {% if s.count > s.history|length %}<p class="text-xs text-slate-500 mt-1">Showing the newest {{ s.history|length }}.</p>{% endif %}
+              </details>
+              {% endif %}
+            </td>
+            <td class="px-5 py-2 text-slate-200 font-mono align-top">{{ s.target or "—" }}</td>
+            <td class="px-5 py-2 text-slate-200 font-mono text-right align-top">{{ s.port if s.port is not none else "—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if other_service_types %}
+    <div class="px-5 py-4 {{ 'border-t border-slate-800' if services else '' }}">
+      {% if services %}<p class="text-xs text-slate-400 mb-2">Advertised without a port:</p>{% endif %}
+      <div class="flex flex-wrap gap-1">
+        {% for t in other_service_types %}
+        <span class="rounded-full bg-slate-800 px-2 py-1 text-[11px] text-slate-200" title="{{ t.type }}">{{ t.label }}</span>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    {% if not services and not other_service_types %}
+      <p class="px-5 pb-5 text-sm text-slate-400">No mDNS services seen for this device.</p>
+    {% endif %}
+  </section>
+
+  {% if d.mdns_txt %}
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <h2 class="text-sm font-semibold text-slate-300 mb-2">mDNS TXT records</h2>
+    <dl class="divide-y divide-slate-800">
+      {% for k, v in d.mdns_txt|dictsort %}
+        {{ field(k, v, mono=True) }}
+      {% endfor %}
+    </dl>
+  </section>
+  {% endif %}
+
+  {% if cast_json %}
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <h2 class="text-sm font-semibold text-slate-300 mb-2">Google Cast</h2>
+    {% set g = d.googlecast_info %}
+    <dl class="divide-y divide-slate-800">
+      {{ field("Cast name", g.name) }}
+      {{ field("Build", g.cast_build_revision or g.build_version, mono=True) }}
+      {{ field("Cast IP", g.ip_address, mono=True) }}
+      {{ field("Cast MAC", g.mac_address, mono=True) }}
+      {{ field("Connected to (BSSID)", g.bssid, mono=True) }}
+      {% if g.ethernet_connected is defined %}{{ field("Ethernet", "Yes" if g.ethernet_connected else "No") }}{% endif %}
+    </dl>
+    <details class="mt-3">
+      <summary class="cursor-pointer text-sm text-slate-400 hover:text-slate-200">All Cast fields</summary>
+      <pre class="mt-2 max-h-96 overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-300">{{ cast_json }}</pre>
+    </details>
+  </section>
+  {% endif %}
+
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+    {% if d.mdns_instances %}
+    <details>
+      <summary class="cursor-pointer text-sm text-slate-400 hover:text-slate-200">
+        mDNS instances ({{ d.mdns_instances|length }})
+      </summary>
+      <ul class="mt-2 max-h-96 overflow-auto rounded-lg bg-slate-950 p-3 text-xs font-mono text-slate-300 space-y-1">
+        {% for i in d.mdns_instances %}<li class="break-all">{{ i }}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    {% if raw_json %}
+    <details>
+      <summary class="cursor-pointer text-sm text-slate-400 hover:text-slate-200">
+        Raw JSON <a href="/devices/{{ d.id }}" class="ml-2 text-sky-400 hover:underline">/devices/{{ d.id }}</a>
+      </summary>
+      <pre class="mt-2 max-h-[32rem] overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-300">{{ raw_json }}</pre>
+    </details>
+    {% else %}
+    <p class="text-sm text-slate-400">
+      Raw JSON ({{ raw_json_kb }} KB, too large to show here):
+      <a href="/devices/{{ d.id }}" class="text-sky-400 hover:underline">/devices/{{ d.id }}</a>
+    </p>
+    {% endif %}
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    // If we came from the device list, go back to it (keeps sort and scroll position).
+    (function () {
+      const back = document.getElementById("back-link");
+      if (!back || !document.referrer) return;
+      const ref = new URL(document.referrer);
+      if (ref.origin === location.origin && ref.pathname === "/ui/devices") {
+        back.addEventListener("click", (e) => { e.preventDefault(); history.back(); });
+      }
+    })();
+  </script>
+{% endblock %}

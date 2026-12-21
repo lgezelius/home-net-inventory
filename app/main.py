@@ -296,6 +296,26 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         missing.sort(key=tiebreak)
         return present + missing
 
+    def _device_to_dict(d: Device) -> dict[str, object]:
+        return {
+            "id": d.id,
+            "mac": d.mac,
+            "vendor": d.vendor,
+            "ip": d.ip,
+            "hostname": d.hostname,
+            "device_name": d.device_name,
+            "friendly_name": d.friendly_name,
+            "display_name": d.display_name,
+            "mdns_name": d.mdns_name,
+            "mdns_srv": d.mdns_srv,
+            "mdns_service_types": d.mdns_service_types,
+            "mdns_instances": d.mdns_instances,
+            "mdns_txt": d.mdns_txt,
+            "googlecast_info": d.googlecast_info,
+            "first_seen": _dt_iso(d.first_seen),
+            "last_seen": _dt_iso(d.last_seen),
+        }
+
     def _serialize_devices(
         db: Session,
         limit: int | None = None,
@@ -305,29 +325,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         devices = _sort_devices(list(db.scalars(select(Device)).all()), sort, direction)
         if limit and limit > 0:
             devices = devices[:limit]
-        out = []
-        for d in devices:
-            out.append(
-                {
-                    "id": d.id,
-                    "mac": d.mac,
-                    "vendor": d.vendor,
-                    "ip": d.ip,
-                    "hostname": d.hostname,
-                    "device_name": d.device_name,
-                    "friendly_name": d.friendly_name,
-                    "display_name": d.display_name,
-                    "mdns_name": d.mdns_name,
-                    "mdns_srv": d.mdns_srv,
-                    "mdns_service_types": d.mdns_service_types,
-                    "mdns_instances": d.mdns_instances,
-                    "mdns_txt": d.mdns_txt,
-                    "googlecast_info": d.googlecast_info,
-                    "first_seen": _dt_iso(d.first_seen),
-                    "last_seen": _dt_iso(d.last_seen),
-                }
-            )
-        return out
+        return [_device_to_dict(d) for d in devices]
 
     def _decode_txt(props: dict[bytes, bytes] | None) -> dict[str, str]:
         if not props:
@@ -840,25 +838,23 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         d = db.scalar(select(Device).where(Device.id == device_id))
         if not d:
             raise HTTPException(status_code=404, detail="device not found")
+        return _device_to_dict(d)
 
+    def _ui_scan_status() -> dict[str, object]:
+        st = app.state.scan_state
         return {
-            "id": d.id,
-            "mac": d.mac,
-            "vendor": d.vendor,
-            "ip": d.ip,
-            "hostname": d.hostname,
-            "device_name": d.device_name,
-            "friendly_name": d.friendly_name,
-            "display_name": d.display_name,
-            "mdns_name": d.mdns_name,
-            "mdns_srv": d.mdns_srv,
-            "mdns_service_types": d.mdns_service_types,
-            "mdns_instances": d.mdns_instances,
-            "mdns_txt": d.mdns_txt,
-            "first_seen": _dt_iso(d.first_seen),
-            "last_seen": _dt_iso(d.last_seen),
-            "googlecast_info": d.googlecast_info,
+            "running": bool(st.get("running")),
+            "last_started": _dt_iso(st.get("last_started")),
+            "last_finished": _dt_iso(st.get("last_finished")),
+            "last_error": st.get("last_error"),
         }
+
+    def _is_randomized_mac(mac: str | None) -> bool:
+        # Locally administered bit set: the 2nd hex digit is 2, 6, A or E.
+        return bool(mac and len(mac) > 1 and mac[1].upper() in "26AE")
+
+    def _service_key(service_type: str) -> str:
+        return service_type.replace(".local.", "").rstrip(".")
 
     @app.get("/ui/devices", response_class=HTMLResponse)
     def ui_devices(
@@ -871,13 +867,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
     ):
         devices = _serialize_devices(db, limit=limit, sort=sort, direction=direction)
         total_devices = db.scalar(select(func.count()).select_from(Device))
-        st = app.state.scan_state
-        scan_status = {
-            "running": bool(st.get("running")),
-            "last_started": _dt_iso(st.get("last_started")),
-            "last_finished": _dt_iso(st.get("last_finished")),
-            "last_error": st.get("last_error"),
-        }
+        scan_status = _ui_scan_status()
         template_name = "devices_table.html" if partial else "devices.html"
         return templates.TemplateResponse(
             request,
@@ -894,6 +884,65 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "service_labels": SERVICE_LABELS,
             },
         )
+
+    @app.get("/ui/devices/{device_id}", response_class=HTMLResponse)
+    def ui_device_detail(request: Request, device_id: int, db: Session = Depends(get_db)):
+        d = db.scalar(select(Device).where(Device.id == device_id))
+        context: dict[str, object] = {"scan_status": _ui_scan_status(), "service_labels": SERVICE_LABELS}
+        if not d:
+            context["title"] = "Device not found"
+            context["device"] = None
+            return templates.TemplateResponse(request, "device_detail.html", context, status_code=404)
+
+        device = _device_to_dict(d)
+        srv = device.get("mdns_srv") or []
+        types_with_srv = {r.get("service_type") for r in srv if isinstance(r, dict)}
+        # SRV records accumulate across scans (e.g. Companion Link picks a new port each
+        # time), so group by service type: newest record first, plus the full history.
+        # Records are appended over time, so later entries are newer.
+        grouped: dict[str, list[dict]] = {}
+        for r in srv:
+            if isinstance(r, dict):
+                grouped.setdefault(r.get("service_type") or "", []).append(r)
+        services = []
+        for stype, recs in grouped.items():
+            history = list(reversed(recs))
+            latest = history[0]
+            services.append(
+                {
+                    "label": SERVICE_LABELS.get(_service_key(stype), stype),
+                    "type": stype,
+                    "instance": latest.get("instance"),
+                    "target": latest.get("target"),
+                    "port": latest.get("port"),
+                    "count": len(history),
+                    "instances": len({h.get("instance") for h in history}),
+                    "history": history[:200],
+                }
+            )
+        # Named services first, then raw types like "_continuity._tcp.local.".
+        services.sort(key=lambda r: ((r["label"] or "").startswith("_"), (r["label"] or "").casefold()))
+        other_types = [
+            {"label": SERVICE_LABELS.get(_service_key(t), t), "type": t}
+            for t in device.get("mdns_service_types") or []
+            if t not in types_with_srv
+        ]
+        raw_json = json.dumps(device, indent=2, ensure_ascii=False, sort_keys=True)
+        context.update(
+            {
+                "title": device.get("display_name") or device.get("ip") or device.get("mac") or "Device",
+                "device": device,
+                "randomized_mac": _is_randomized_mac(d.mac),
+                "services": services,
+                "other_service_types": other_types,
+                "raw_json": raw_json if len(raw_json) <= 100_000 else None,
+                "raw_json_kb": len(raw_json) // 1024,
+                "cast_json": json.dumps(device["googlecast_info"], indent=2, ensure_ascii=False, sort_keys=True)
+                if device.get("googlecast_info")
+                else None,
+            }
+        )
+        return templates.TemplateResponse(request, "device_detail.html", context)
 
     return app
 

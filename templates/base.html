@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en" class="[color-scheme:dark]">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ title }}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 {% block body_class %}min-h-screen{% endblock %}">
+  <header class="shrink-0 border-b border-slate-800 bg-slate-900/70 backdrop-blur">
+    <div class="mx-auto max-w-[1400px] px-4 py-4 flex items-center justify-between gap-4">
+      <div class="min-w-0">
+        <p class="text-xs uppercase tracking-[0.2em] text-slate-400">
+          <a href="/ui/devices" class="hover:text-slate-200">Home Net Inventory</a>
+        </p>
+        <h1 class="text-2xl font-semibold text-slate-50 truncate">{% block heading %}{{ title }}{% endblock %}</h1>
+      </div>
+      <div class="flex items-center gap-3 shrink-0">
+        {% if scan_status and scan_status.running %}
+        <span class="inline-flex items-center gap-2 rounded-md bg-emerald-900/50 border border-emerald-600 px-3 py-1 text-sm text-emerald-100">
+          <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          Scan running
+        </span>
+        {% endif %}
+        {% block header_actions %}{% endblock %}
+      </div>
+    </div>
+  </header>
+
+  {% block main %}{% endblock %}
+
+  <script>
+    // Format timestamps on first load and again whenever htmx swaps in new content.
+    function formatTimes() {
+      const fmt = new Intl.DateTimeFormat(undefined, {
+        year: "numeric", month: "short", day: "numeric",
+        hour: "2-digit", minute: "2-digit",
+        hour12: false
+      });
+      document.querySelectorAll("[data-dt]").forEach(el => {
+        const iso = el.getAttribute("data-dt");
+        if (!iso) return;
+        const d = new Date(iso);
+        if (!isNaN(d.getTime())) {
+          el.textContent = fmt.format(d);
+        }
+      });
+    }
+    formatTimes();
+    document.body.addEventListener("htmx:afterSettle", formatTimes);
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

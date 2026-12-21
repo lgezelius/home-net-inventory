@@ -15,14 +15,14 @@
     </button>
   </th>
 {%- endmacro -%}
-<div id="devices-table" hx-target="this">
+<div id="devices-table" hx-target="this" class="flex-1 min-h-0 flex flex-col">
   {# Current view state; the Refresh button includes these so it keeps the sort. #}
   <div id="view-state" hidden>
     <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="dir" value="{{ dir }}">
     {% if limit %}<input type="hidden" name="limit" value="{{ limit }}">{% endif %}
   </div>
-  <div class="flex items-center justify-between px-4 pt-4 pb-3">
+  <div class="shrink-0 flex items-center justify-between px-4 pt-4 pb-3">
     <div>
       <p class="text-sm text-slate-400">
         {% if limit %}
@@ -33,9 +33,9 @@
       </p>
     </div>
   </div>
-  <div class="max-h-[70vh] overflow-auto">
-    <table class="min-w-[80rem] divide-y divide-slate-800 table-fixed">
-      <thead class="bg-slate-900/80">
+  <div class="flex-1 min-h-0 overflow-auto">
+    <table class="w-full min-w-[80rem] divide-y divide-slate-800 table-fixed">
+      <thead class="sticky top-0 z-10 bg-slate-900">
         <tr class="text-left text-xs uppercase tracking-wide text-slate-400">
           {{ sort_th("name", "Name", "w-48") }}
           <th class="px-4 py-3 w-40">Device</th>
@@ -47,9 +47,9 @@
       </thead>
       <tbody class="divide-y divide-slate-800">
         {% for d in devices %}
-        <tr class="hover:bg-slate-800/50">
+        <tr class="hover:bg-slate-800/50 cursor-pointer" data-href="/ui/devices/{{ d.id }}">
           <td class="px-4 py-3">
-            <div class="text-sm font-semibold text-slate-50">{{ d.display_name or "—" }}</div>
+            <a href="/ui/devices/{{ d.id }}" class="text-sm font-semibold text-slate-50 hover:text-sky-300 hover:underline">{{ d.display_name or "—" }}</a>
             <div class="mt-1 flex flex-wrap gap-1">
               {% for st in d.mdns_service_types or [] %}
               {% set key = st.replace('.local.', '').rstrip('.') %}

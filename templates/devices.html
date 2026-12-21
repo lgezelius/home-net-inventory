@@ -1,26 +1,9 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{ title }}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
-</head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
-  <header class="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-    <div class="mx-auto max-w-6xl px-4 py-4 flex items-center justify-between">
-      <div>
-        <p class="text-xs uppercase tracking-[0.2em] text-slate-400">Home Net Inventory</p>
-        <h1 class="text-2xl font-semibold text-slate-50">Devices</h1>
-      </div>
-      <div class="flex items-center gap-3">
-        {% if scan_status and scan_status.running %}
-        <span class="inline-flex items-center gap-2 rounded-md bg-emerald-900/50 border border-emerald-600 px-3 py-1 text-sm text-emerald-100">
-          <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          Scan running
-        </span>
-        {% endif %}
+{% extends "base.html" %}
+
+{# The list fills the window; the table scrolls inside its card. #}
+{% block body_class %}h-screen flex flex-col overflow-hidden{% endblock %}
+
+{% block header_actions %}
         <button
           class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-100 hover:border-slate-500 hover:bg-slate-700"
           hx-get="/ui/devices?partial=1"
@@ -30,35 +13,29 @@
         >
           ↻ Refresh
         </button>
-      </div>
-    </div>
-  </header>
+{% endblock %}
 
-  <main class="mx-auto max-w-6xl px-4 py-6">
-    <section class="rounded-xl border border-slate-800 bg-slate-900/70 shadow-xl">
+{% block main %}
+  <main class="flex-1 min-h-0 w-full mx-auto max-w-[1400px] px-4 py-6 flex flex-col">
+    <section class="flex-1 min-h-0 flex flex-col rounded-xl border border-slate-800 bg-slate-900/70 shadow-xl overflow-hidden">
       {% include "devices_table.html" %}
     </section>
   </main>
+{% endblock %}
 
+{% block scripts %}
   <script>
-    // Format timestamps on first load and again whenever htmx swaps in a new table.
-    function formatTimes() {
-      const fmt = new Intl.DateTimeFormat(undefined, {
-        year: "numeric", month: "short", day: "numeric",
-        hour: "2-digit", minute: "2-digit",
-        hour12: false
-      });
-      document.querySelectorAll("[data-dt]").forEach(el => {
-        const iso = el.getAttribute("data-dt");
-        if (!iso) return;
-        const d = new Date(iso);
-        if (!isNaN(d.getTime())) {
-          el.textContent = fmt.format(d);
-        }
-      });
-    }
-    formatTimes();
-    document.body.addEventListener("htmx:afterSettle", formatTimes);
+    // Click anywhere on a row to open the device, unless the user is selecting text
+    // or clicked a link/button inside the row. Cmd/Ctrl-click opens a new tab.
+    document.body.addEventListener("click", (e) => {
+      const row = e.target.closest("tr[data-href]");
+      if (!row || e.target.closest("a, button")) return;
+      if (window.getSelection().toString()) return;
+      if (e.metaKey || e.ctrlKey) {
+        window.open(row.dataset.href, "_blank");
+      } else {
+        window.location.href = row.dataset.href;
+      }
+    });
   </script>
-</body>
-</html>
+{% endblock %}
