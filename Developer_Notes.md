@@ -53,9 +53,18 @@ Or run and view the coverage report in a browser.
 
 ## Make
 
+    make dev        # run the app locally with scanning off (see below)
     make test       # run the tests
     make cov        # coverage summary in the shell
     make cov-html   # coverage report in htmlcov/
+
+## Running locally
+
+    make dev
+
+Then open http://localhost:8000/ui/devices. Press Ctrl+C to stop.
+
+This uses data/inventory.db (git-ignored) and turns off scanning, so the Mac doesn't scan the network every time the server reloads. The server restarts automatically when a Python file changes; for template changes, just reload the page. To get current prod data, copy inventory.db from the VM's ~/home-net-inventory/data/ into data/.
 
 ## Dependencies and upgrades
 

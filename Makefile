@@ -1,6 +1,6 @@
 
 
-.PHONY: test cov cov-html lock upgrade sync
+.PHONY: test cov cov-html lock upgrade sync dev
 
 # Run the full test suite
 
@@ -17,6 +17,19 @@ cov:
 cov-html:
 	pytest -q --cov=app --cov-report=html
 	@echo "Open htmlcov/index.html"
+
+# Run the app locally at http://localhost:8000/ui/devices, reloading on code changes.
+# Uses data/inventory.db (git-ignored) and turns off network scanning.
+# Another port: make dev PORT=8001
+
+PORT ?= 8000
+
+dev:
+	mkdir -p data
+	INVENTORY_DB_URL=sqlite+pysqlite:///data/inventory.db \
+	INVENTORY_SCAN_CIDRS= \
+	ENABLE_MDNS=false \
+	.venv/bin/uvicorn app.main:app --reload --port $(PORT)
 
 # Dependency lock files (requirements.txt for prod, requirements-dev.txt for dev).
 # Both are resolved for Python 3.14, the version the Docker image uses.
