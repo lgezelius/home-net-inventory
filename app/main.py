@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer
+from . import mdns_records, matter, vendors, manufacturer, device_info
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -754,6 +754,22 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             merged_srv = mdns_records.merge_scan(stored_srv, srv, now=_utcnow())
             device.mdns_srv = merged_srv
 
+            # Per-service TXT often names the exact model (printers' "ty", Cast "md", ...).
+            service_model = device_info.model_from_services(merged_srv)
+            if service_model and not _is_id_like(service_model):
+                if device.device_name != service_model:
+                    device.device_name = service_model
+                has_real_friendly = bool(txt.get("fn") or txt.get("name")) or any(
+                    (e.get("txt") or {}).get("fn") for e in merged_srv
+                )
+                display_is_default = (
+                    not device.display_name
+                    or _is_id_like(device.display_name)
+                    or device_info.is_default_name(device.display_name, device.mac)
+                )
+                if not has_real_friendly and display_is_default and device_info.is_human_model(service_model):
+                    device.display_name = service_model
+
             stypes = mdns.get("service_types") if isinstance(mdns.get("service_types"), list) else []
             device.mdns_service_types = mdns_records.base_service_types(
                 mdns_records.service_types(merged_srv) + [str(x) for x in stypes if x]
@@ -1039,6 +1055,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "randomized_mac": _is_randomized_mac(d.mac),
                 "inactive_days": INACTIVE_AFTER.days,
                 "matter": matter.decode(srv),
+                "printer": device_info.printer_info(srv, d.ip),
                 "hardware_ids": [
                     {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
                     for h in mdns_records.hardware_ids(srv)

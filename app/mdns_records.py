@@ -50,7 +50,7 @@ _TXT_MAX_KEYS = 40
 _TXT_MAX_VALUE = 256
 
 # TXT keys that carry a hardware identifier which survives MAC randomization.
-HARDWARE_ID_KEYS = {"deviceid", "rpmac"}
+HARDWARE_ID_KEYS = {"deviceid", "rpmac", "uuid"}
 
 
 def _iso(dt: datetime) -> str:

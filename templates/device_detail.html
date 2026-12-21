@@ -81,6 +81,32 @@
     </section>
   </div>
 
+  {% if printer %}
+  {% set pr = printer %}
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <div class="flex items-center justify-between gap-4 mb-2">
+      <h2 class="text-sm font-semibold text-slate-300">Printer &amp; scanner</h2>
+      {% if pr.admin_url %}
+      <a href="{{ pr.admin_url }}" target="_blank" rel="noopener noreferrer"
+         class="text-sm text-sky-400 hover:underline">Open admin page ↗</a>
+      {% endif %}
+    </div>
+    <dl class="divide-y divide-slate-800">
+      {{ field("Model", pr.model) }}
+      <div class="py-2 grid grid-cols-[9rem_1fr] gap-3">
+        <dt class="text-xs uppercase tracking-wide text-slate-400 pt-0.5">Features</dt>
+        <dd class="flex flex-wrap gap-1">
+          {% for f in pr.features %}<span class="rounded-full bg-slate-800 px-2 py-1 text-[11px] text-slate-200">{{ f }}</span>{% endfor %}
+          {% if not pr.features %}<span class="text-sm text-slate-400">—</span>{% endif %}
+        </dd>
+      </div>
+      {% if pr.certifications %}{{ field("Works with", pr.certifications|join(", ")) }}{% endif %}
+      {{ field("Protocols", pr.protocols|join(", ")) }}
+      {% if pr.paper %}{{ field("Paper", pr.paper, sub=pr.media) }}{% endif %}
+    </dl>
+  </section>
+  {% endif %}
+
   {% if matter %}
   {% set m = matter %}
   <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
