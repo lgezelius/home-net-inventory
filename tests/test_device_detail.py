@@ -42,26 +42,33 @@ def test_detail_page_not_randomized_for_vendor_mac(client):
     assert "Randomized (private) address" not in client.get(f"/ui/devices/{device_id}").text
 
 
-def test_detail_page_groups_srv_records_by_type(client):
+def test_detail_page_lists_services_and_hardware_ids(client):
     srv = [
-        {"instance": "Dawn’s iMac._companion-link._tcp.local.", "service_type": "_companion-link._tcp.local.",
-         "target": "Dawns-iMac", "port": port}
-        for port in (50001, 50002, 50003)
-    ] + [
-        {"instance": "Dawn’s iMac._airplay._tcp.local.", "service_type": "_airplay._tcp.local.",
-         "target": "Dawns-iMac", "port": 7000},
+        {"service_type": "_companion-link._tcp.local.", "instance": "Dawn’s iMac._companion-link._tcp.local.",
+         "ephemeral": False, "target": "Dawns-iMac", "port": 50003, "txt": {"rpMd": "iMac20,1"},
+         "first_seen": "2026-12-01T00:00:00+00:00", "last_seen": "2026-12-20T00:00:00+00:00", "seen_count": 900},
+        {"service_type": "_asquic._udp.local.", "instance": "B422CD96-DDCC-4110-BF1A-AD87B6E5A843._asquic._udp.local.",
+         "ephemeral": True, "target": None, "port": 60397, "txt": {},
+         "first_seen": "2026-12-01T00:00:00+00:00", "last_seen": "2026-12-20T00:00:00+00:00", "seen_count": 3},
+        {"service_type": "_airplay._tcp.local.", "instance": "Dawn’s iMac._airplay._tcp.local.",
+         "ephemeral": False, "target": "Dawns-iMac", "port": 7000, "txt": {"deviceid": "26:CA:25:20:FA:21"},
+         "first_seen": "2026-12-01T00:00:00+00:00", "last_seen": "2026-12-20T00:00:00+00:00", "seen_count": 1},
     ]
     device_id = _add(
         client,
         display_name="Dawns-iMac",
         mdns_srv=srv,
-        mdns_service_types=["_airplay._tcp.local.", "_companion-link._tcp.local.", "_continuity._tcp.local."],
+        mdns_service_types=["_airplay._tcp.local.", "_asquic._udp.local.", "_companion-link._tcp.local.",
+                            "_continuity._tcp.local."],
     )
     text = client.get(f"/ui/devices/{device_id}").text
     assert text.count('<div class="text-slate-100">Apple Companion Link</div>') == 1
-    # Newest (last appended) record is the one shown; the rest are in the history.
     assert ">50003</td>" in text
-    assert "3 records seen over time" in text
+    assert "900 scans" in text and "1 scan<" in text
+    assert "Random ID, changes with each announcement" in text
+    assert "rpMd" in text and "iMac20,1" in text
+    # AirPlay deviceid is surfaced as a hardware ID.
+    assert "Hardware ID" in text and "26:CA:25:20:FA:21" in text
     # Service types without SRV records are listed separately.
     assert "Advertised without a port" in text
     assert "_continuity._tcp.local." in text

@@ -48,6 +48,9 @@
         {{ field("MAC", d.mac, mono=True,
                  sub=("Randomized (private) address" if randomized_mac else None)) }}
         {{ field("MAC vendor", d.vendor) }}
+        {% for h in hardware_ids %}
+          {{ field("Hardware ID", h.value, mono=True, sub=(h.label ~ " · " ~ h.key)) }}
+        {% endfor %}
       </dl>
     </section>
 
@@ -77,9 +80,10 @@
         <thead>
           <tr class="text-left text-xs uppercase tracking-wide text-slate-400 border-y border-slate-800">
             <th class="px-5 py-2">Service</th>
-            <th class="px-5 py-2">Latest instance</th>
+            <th class="px-5 py-2">Instance</th>
             <th class="px-5 py-2">Target</th>
-            <th class="px-5 py-2 text-right">Latest port</th>
+            <th class="px-5 py-2 text-right">Port</th>
+            <th class="px-5 py-2">Last seen</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-800">
@@ -90,23 +94,28 @@
               <div class="text-xs text-slate-500 font-mono">{{ s.type }}</div>
             </td>
             <td class="px-5 py-2 text-slate-200 break-all align-top">
-              {{ s.instance or "—" }}
-              {% if s.count > 1 %}
+              {% if s.ephemeral %}
+                <span class="text-slate-400">Random ID, changes with each announcement</span>
+              {% else %}
+                {{ s.instance or "—" }}
+              {% endif %}
+              {% if s.txt %}
               <details class="mt-1">
-                <summary class="cursor-pointer text-xs text-slate-400 hover:text-slate-200">
-                  {{ s.count }} records{% if s.instances > 1 %}, {{ s.instances }} instances{% endif %} seen over time
-                </summary>
-                <table class="mt-1 text-xs font-mono text-slate-400">
-                  {% for h in s.history %}
-                  <tr><td class="pr-4 break-all">{{ h.instance or "—" }}</td><td class="pr-4">{{ h.target or "—" }}</td><td class="text-right">{{ h.port if h.port is not none else "—" }}</td></tr>
+                <summary class="cursor-pointer text-xs text-slate-400 hover:text-slate-200">TXT ({{ s.txt|length }})</summary>
+                <table class="mt-1 text-xs font-mono">
+                  {% for k, v in s.txt|dictsort %}
+                  <tr><td class="pr-4 text-slate-400 align-top">{{ k }}</td><td class="text-slate-300 break-all">{{ v if v != "" else "—" }}</td></tr>
                   {% endfor %}
                 </table>
-                {% if s.count > s.history|length %}<p class="text-xs text-slate-500 mt-1">Showing the newest {{ s.history|length }}.</p>{% endif %}
               </details>
               {% endif %}
             </td>
             <td class="px-5 py-2 text-slate-200 font-mono align-top">{{ s.target or "—" }}</td>
             <td class="px-5 py-2 text-slate-200 font-mono text-right align-top">{{ s.port if s.port is not none else "—" }}</td>
+            <td class="px-5 py-2 text-slate-200 align-top whitespace-nowrap">
+              {% if s.last_seen %}<span data-dt="{{ s.last_seen }}">{{ s.last_seen }}</span>{% else %}—{% endif %}
+              {% if s.seen_count %}<div class="text-xs text-slate-500">{{ s.seen_count }} scan{{ "s" if s.seen_count != 1 else "" }}</div>{% endif %}
+            </td>
           </tr>
           {% endfor %}
         </tbody>

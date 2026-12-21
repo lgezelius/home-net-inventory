@@ -19,7 +19,30 @@ from .db import make_engine, make_sessionmaker, Base
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
+from . import mdns_records
 from zeroconf import Zeroconf, ServiceBrowser
+
+
+def _compact_legacy_mdns_records(SessionLocal) -> None:
+    """Shrink SRV records stored before per-service merging (one-time, idempotent)."""
+    db = SessionLocal()
+    try:
+        changed = 0
+        for device in db.scalars(select(Device)).all():
+            if not mdns_records.needs_normalizing(device.mdns_srv):
+                continue
+            entries = mdns_records.normalize_legacy(device.mdns_srv, device.first_seen, device.last_seen)
+            device.mdns_srv = entries
+            device.mdns_instances = mdns_records.stable_instances(entries)
+            device.mdns_service_types = sorted(
+                set(mdns_records.service_types(entries)) | set(device.mdns_service_types or [])
+            )
+            db.commit()
+            changed += 1
+        if changed:
+            print(f"Compacted mDNS service records for {changed} devices", flush=True)
+    finally:
+        db.close()
 
 
 def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> FastAPI:
@@ -101,6 +124,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
     SessionLocal = make_sessionmaker(engine)
 
     Base.metadata.create_all(bind=engine)
+    _compact_legacy_mdns_records(SessionLocal)
 
     app.state.engine = engine
     app.state.SessionLocal = SessionLocal
@@ -343,6 +367,11 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             out[ks] = vs
         return out
 
+    def _instance_service_type(instance: str) -> str | None:
+        # "Name._airplay._tcp.local." -> "_airplay._tcp.local."
+        m = re.search(r"(_[^.]+\._(?:tcp|udp)\.local\.?)$", instance)
+        return m.group(1) if m else None
+
     def _filter_mdns_txt(txt: dict[str, str]) -> dict[str, str]:
         # Keep keys that are useful for device identification; drop likely-sensitive tokens.
         deny = {"authtag", "authTag", "token", "access_token", "password", "passwd"}
@@ -499,7 +528,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     return
 
                 hostname = _server_to_hostname(getattr(info, "server", None))
-                txt = _filter_mdns_txt(_decode_txt(getattr(info, "properties", None)))
+                raw_txt = _decode_txt(getattr(info, "properties", None))
+                txt = _filter_mdns_txt(raw_txt)
                 target = _server_to_hostname(getattr(info, "server", None))
                 port = getattr(info, "port", None)
 
@@ -527,6 +557,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                             "service_type": service_type,
                             "target": target,
                             "port": port,
+                            "txt": mdns_records.filter_service_txt(raw_txt),
                         }
                         if entry not in srv_list:
                             srv_list.append(entry)
@@ -634,18 +665,25 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             )
             if preferred_display:
                 device.display_name = preferred_display
-            stypes = mdns.get("service_types")
-            if isinstance(stypes, list):
-                existing = set(device.mdns_service_types or [])
-                merged = list(existing.union({str(x) for x in stypes if x}))
-                device.mdns_service_types = sorted(merged)
+            # One entry per service (latest port/TXT), expiring after 30 days unseen.
+            stored_srv = device.mdns_srv or []
+            if mdns_records.needs_normalizing(stored_srv):
+                stored_srv = mdns_records.normalize_legacy(stored_srv, device.first_seen, device.last_seen)
+            srv = mdns.get("srv") if isinstance(mdns.get("srv"), list) else []
+            merged_srv = mdns_records.merge_scan(stored_srv, srv, now=_utcnow())
+            device.mdns_srv = merged_srv
 
-            inst = mdns.get("instances")
-            if isinstance(inst, list):
-                existing = set(device.mdns_instances or [])
-                merged = list(existing.union({str(x) for x in inst if x}))
-                # Cap to keep the DB from growing unbounded
-                device.mdns_instances = sorted(merged)[:50]
+            stypes = mdns.get("service_types") if isinstance(mdns.get("service_types"), list) else []
+            device.mdns_service_types = sorted(
+                set(mdns_records.service_types(merged_srv)) | {str(x) for x in stypes if x}
+            )
+
+            inst = mdns.get("instances") if isinstance(mdns.get("instances"), list) else []
+            scanned_stable = {
+                str(x) for x in inst
+                if x and not mdns_records.is_ephemeral_instance(str(x), _instance_service_type(str(x)))
+            }
+            device.mdns_instances = sorted(set(mdns_records.stable_instances(merged_srv)) | scanned_stable)
 
             txt = mdns.get("txt")
             if isinstance(txt, dict):
@@ -655,26 +693,6 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                         current[k] = v
                 device.mdns_txt = current
 
-            srv = mdns.get("srv")
-            if isinstance(srv, list):
-                existing = {(s.get("instance"), s.get("service_type"), s.get("target"), s.get("port")) for s in device.mdns_srv or []}
-                merged: list[dict[str, object]] = list(device.mdns_srv or [])
-                for s in srv:
-                    if not isinstance(s, dict):
-                        continue
-                    key = (s.get("instance"), s.get("service_type"), s.get("target"), s.get("port"))
-                    if key in existing:
-                        continue
-                    merged.append(
-                        {
-                            "instance": s.get("instance"),
-                            "service_type": s.get("service_type"),
-                            "target": s.get("target"),
-                            "port": s.get("port"),
-                        }
-                    )
-                    existing.add(key)
-                device.mdns_srv = merged
         else:
             # No mDNS data: fall back to hostname for display_name if empty.
             if hostname and not device.display_name:
@@ -897,31 +915,25 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         device = _device_to_dict(d)
         srv = device.get("mdns_srv") or []
         types_with_srv = {r.get("service_type") for r in srv if isinstance(r, dict)}
-        # SRV records accumulate across scans (e.g. Companion Link picks a new port each
-        # time), so group by service type: newest record first, plus the full history.
-        # Records are appended over time, so later entries are newer.
-        grouped: dict[str, list[dict]] = {}
-        for r in srv:
-            if isinstance(r, dict):
-                grouped.setdefault(r.get("service_type") or "", []).append(r)
-        services = []
-        for stype, recs in grouped.items():
-            history = list(reversed(recs))
-            latest = history[0]
-            services.append(
-                {
-                    "label": SERVICE_LABELS.get(_service_key(stype), stype),
-                    "type": stype,
-                    "instance": latest.get("instance"),
-                    "target": latest.get("target"),
-                    "port": latest.get("port"),
-                    "count": len(history),
-                    "instances": len({h.get("instance") for h in history}),
-                    "history": history[:200],
-                }
-            )
+        services = [
+            {
+                "label": SERVICE_LABELS.get(_service_key(r.get("service_type") or ""), r.get("service_type")),
+                "type": r.get("service_type"),
+                "instance": r.get("instance"),
+                "ephemeral": bool(r.get("ephemeral")),
+                "target": r.get("target"),
+                "port": r.get("port"),
+                "txt": r.get("txt") or {},
+                "last_seen": r.get("last_seen"),
+                "seen_count": r.get("seen_count"),
+            }
+            for r in srv
+            if isinstance(r, dict)
+        ]
         # Named services first, then raw types like "_continuity._tcp.local.".
-        services.sort(key=lambda r: ((r["label"] or "").startswith("_"), (r["label"] or "").casefold()))
+        services.sort(
+            key=lambda r: ((r["label"] or "").startswith("_"), (r["label"] or "").casefold(), r["instance"] or "")
+        )
         other_types = [
             {"label": SERVICE_LABELS.get(_service_key(t), t), "type": t}
             for t in device.get("mdns_service_types") or []
@@ -933,6 +945,10 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "title": device.get("display_name") or device.get("ip") or device.get("mac") or "Device",
                 "device": device,
                 "randomized_mac": _is_randomized_mac(d.mac),
+                "hardware_ids": [
+                    {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
+                    for h in mdns_records.hardware_ids(srv)
+                ],
                 "services": services,
                 "other_service_types": other_types,
                 "raw_json": raw_json if len(raw_json) <= 100_000 else None,

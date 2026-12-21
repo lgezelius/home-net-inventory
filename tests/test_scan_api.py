@@ -287,7 +287,63 @@ def test_mdns_srv_records_are_persisted(monkeypatch, client):
     assert r.status_code == 200
 
     device = client.get("/devices").json()[0]
-    assert device["mdns_srv"] == mdns_signals["192.168.1.168"]["srv"]
+    assert len(device["mdns_srv"]) == 1
+    entry = device["mdns_srv"][0]
+    expected = mdns_signals["192.168.1.168"]["srv"][0]
+    for k in ("instance", "service_type", "target", "port"):
+        assert entry[k] == expected[k]
+    assert entry["ephemeral"] is False
+    assert entry["seen_count"] == 1
+    assert entry["first_seen"] and entry["last_seen"]
+
+
+def test_rescans_update_services_in_place(monkeypatch, client):
+    """Ports that change and random-ID instances must not pile up across scans."""
+    host = ScanHost(ip="192.168.1.50", hostname="iPhone.lan", mac="D2:56:52:6B:C5:3E", vendor=None)
+    scan_no = {"n": 0}
+
+    def fake_mdns(timeout_seconds=6):
+        n = scan_no["n"]
+        uuid = f"{n:08X}-0000-4000-8000-000000000000"
+        return {
+            "192.168.1.50": {
+                "hostname": "Larrys-iPhone",
+                "service_types": ["_companion-link._tcp.local.", "_remotepairing._tcp.local."],
+                "instances": [
+                    "Larry’s iPhone._companion-link._tcp.local.",
+                    f"{uuid}._remotepairing._tcp.local.",
+                ],
+                "txt": {},
+                "best_name": "Larrys-iPhone",
+                "srv": [
+                    {"instance": "Larry’s iPhone._companion-link._tcp.local.",
+                     "service_type": "_companion-link._tcp.local.", "target": "Larrys-iPhone",
+                     "port": 50000 + n, "txt": {"rpMd": "iPhone17,1", "rpBA": f"rot-{n}"}},
+                    {"instance": f"{uuid}._remotepairing._tcp.local.",
+                     "service_type": "_remotepairing._tcp.local.", "target": "Larrys-iPhone",
+                     "port": 49152, "txt": {"deviceID": "00008140-00186C6A1198801C"}},
+                ],
+            }
+        }
+
+    monkeypatch.setattr("app.main.run_nmap_discovery", lambda cidr: [host])
+    monkeypatch.setattr("app.main.collect_mdns_signals", fake_mdns)
+    client.app.state.background_scanner_enabled = False
+
+    for n in range(5):
+        scan_no["n"] = n
+        assert client.post("/scan?sync=1").status_code == 200
+
+    device = client.get("/devices").json()[0]
+    by_type = {e["service_type"]: e for e in device["mdns_srv"]}
+    assert len(device["mdns_srv"]) == 2
+    companion = by_type["_companion-link._tcp.local."]
+    assert companion["port"] == 50004 and companion["seen_count"] == 5
+    assert companion["txt"] == {"rpMd": "iPhone17,1"}  # rotating rpBA dropped
+    pairing = by_type["_remotepairing._tcp.local."]
+    assert pairing["ephemeral"] is True and pairing["seen_count"] == 5
+    # Random-ID instances are not listed as instances.
+    assert device["mdns_instances"] == ["Larry’s iPhone._companion-link._tcp.local."]
 
 
 def test_async_scan_returns_409_when_scan_already_running(client):
