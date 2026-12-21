@@ -1,7 +1,7 @@
 {%- macro sort_th(key, label, width) -%}
   {%- set active = (sort == key) -%}
   {%- set next_dir = "desc" if active and dir == "asc" else "asc" -%}
-  {%- set qs = "sort=" ~ key ~ "&dir=" ~ next_dir ~ ("&limit=" ~ limit if limit else "") -%}
+  {%- set qs = "sort=" ~ key ~ "&dir=" ~ next_dir ~ ("&limit=" ~ limit if limit else "") ~ ("&inactive=1" if inactive else "") -%}
   <th class="px-4 py-3 {{ width }}" {% if active %}aria-sort="{{ 'ascending' if dir == 'asc' else 'descending' }}"{% endif %}>
     <button type="button"
       class="inline-flex items-center gap-1 uppercase tracking-wide hover:text-slate-100 {{ 'text-slate-100' if active else '' }}"
@@ -21,17 +21,37 @@
     <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="dir" value="{{ dir }}">
     {% if limit %}<input type="hidden" name="limit" value="{{ limit }}">{% endif %}
+    {% if inactive %}<input type="hidden" name="inactive" value="1">{% endif %}
   </div>
+  {%- set toggle_qs = "sort=" ~ sort ~ "&dir=" ~ dir ~ ("&limit=" ~ limit if limit else "") ~ ("" if inactive else "&inactive=1") -%}
+  {% if deleted %}
+  <div class="shrink-0 mx-4 mt-4 rounded-md border border-emerald-700 bg-emerald-900/40 px-3 py-2 text-sm text-emerald-100" role="status">
+    Deleted “{{ deleted }}”.
+  </div>
+  {% endif %}
   <div class="shrink-0 flex items-center justify-between px-4 pt-4 pb-3">
     <div>
       <p class="text-sm text-slate-400">
         {% if limit %}
           Showing {{ count }} of {{ total }} devices (limit {{ limit }}).
+        {% elif inactive %}
+          Showing all {{ total }} devices, including {{ inactive_count }} not seen in the last {{ inactive_days }} days.
         {% else %}
-          Showing all {{ total }} devices.
+          Showing {{ count }} device{{ '' if count == 1 else 's' }} seen in the last {{ inactive_days }} days.
         {% endif %}
       </p>
     </div>
+    {% if inactive_count or inactive %}
+    <button type="button"
+      class="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-200 hover:border-slate-500 hover:bg-slate-700"
+      hx-get="/ui/devices?partial=1&{{ toggle_qs }}"
+      hx-target="#devices-table"
+      hx-swap="outerHTML"
+      hx-push-url="/ui/devices?{{ toggle_qs }}"
+      aria-pressed="{{ 'true' if inactive else 'false' }}">
+      {% if inactive %}Hide inactive{% else %}Show inactive ({{ inactive_count }}){% endif %}
+    </button>
+    {% endif %}
   </div>
   <div class="flex-1 min-h-0 overflow-auto">
     <table class="w-full min-w-[80rem] divide-y divide-slate-800 table-fixed">
@@ -47,7 +67,7 @@
       </thead>
       <tbody class="divide-y divide-slate-800">
         {% for d in devices %}
-        <tr class="hover:bg-slate-800/50 cursor-pointer" data-href="/ui/devices/{{ d.id }}">
+        <tr class="hover:bg-slate-800/50 cursor-pointer {{ 'opacity-50 hover:opacity-80' if d.inactive else '' }}" data-href="/ui/devices/{{ d.id }}">
           <td class="px-4 py-3">
             <a href="/ui/devices/{{ d.id }}" class="text-sm font-semibold text-slate-50 hover:text-sky-300 hover:underline">{{ d.display_name or "—" }}</a>
             <div class="mt-1 flex flex-wrap gap-1">
@@ -77,13 +97,16 @@
             {% if d.last_seen %}
             <span data-dt="{{ d.last_seen }}">{{ d.last_seen }}</span>
             {% else %}—{% endif %}
+            {% if d.inactive %}<div class="text-xs text-slate-400">Inactive</div>{% endif %}
           </td>
         </tr>
         {% endfor %}
         {% if devices|length == 0 %}
         <tr>
           <td colspan="6" class="px-4 py-6 text-center text-slate-400 text-sm">
-            {% if scan_status and scan_status.running %}
+            {% if inactive_count and not inactive %}
+              No devices seen in the last {{ inactive_days }} days. Use “Show inactive” to see older ones.
+            {% elif scan_status and scan_status.running %}
               Scan is running. Devices will appear when it finishes.
             {% else %}
               No devices yet. Run a scan to populate inventory.

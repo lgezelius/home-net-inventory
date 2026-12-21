@@ -25,6 +25,15 @@
 
 {% block scripts %}
   <script>
+    // Drop the one-time "deleted" notice from the address bar so a reload doesn't repeat it.
+    (function () {
+      const url = new URL(location.href);
+      if (url.searchParams.has("deleted")) {
+        url.searchParams.delete("deleted");
+        history.replaceState(null, "", url);
+      }
+    })();
+
     // Click anywhere on a row to open the device, unless the user is selecting text
     // or clicked a link/button inside the row. Cmd/Ctrl-click opens a new tab.
     document.body.addEventListener("click", (e) => {

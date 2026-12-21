@@ -26,6 +26,12 @@
   {% else %}
   {% set d = device %}
 
+  {% if d.inactive %}
+  <div class="rounded-md border border-amber-700 bg-amber-900/30 px-4 py-2 text-sm text-amber-100">
+    Inactive: not seen in the last {{ inactive_days }} days, so it's hidden from the device list unless you choose “Show inactive”.
+  </div>
+  {% endif %}
+
   <div class="grid gap-6 lg:grid-cols-3">
     <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
       <h2 class="text-sm font-semibold text-slate-300 mb-2">Identity</h2>
@@ -192,19 +198,47 @@
     </p>
     {% endif %}
   </section>
+
+  <section class="rounded-xl border border-red-900/60 bg-slate-900/70 p-5 flex flex-wrap items-center justify-between gap-4">
+    <div class="text-sm">
+      <h2 class="font-semibold text-slate-200">Delete device</h2>
+      <p class="text-slate-400 mt-1">
+        Permanently removes this record and its history. If the device is still on the network,
+        the next scan adds it back as a new device.
+      </p>
+    </div>
+    <form id="delete-form" method="post" action="/ui/devices/{{ d.id }}/delete">
+      <input type="hidden" name="next" value="/ui/devices">
+      <button type="submit"
+        class="rounded-md border border-red-700 bg-red-900/40 px-3 py-2 text-sm font-medium text-red-100 hover:bg-red-800/60">
+        Delete…
+      </button>
+    </form>
+  </section>
   {% endif %}
 </main>
 {% endblock %}
 
 {% block scripts %}
   <script>
-    // If we came from the device list, go back to it (keeps sort and scroll position).
     (function () {
+      const ref = document.referrer ? new URL(document.referrer) : null;
+      const fromList = ref && ref.origin === location.origin && ref.pathname === "/ui/devices";
+
+      // If we came from the device list, go back to it (keeps sort and scroll position).
       const back = document.getElementById("back-link");
-      if (!back || !document.referrer) return;
-      const ref = new URL(document.referrer);
-      if (ref.origin === location.origin && ref.pathname === "/ui/devices") {
+      if (back && fromList) {
         back.addEventListener("click", (e) => { e.preventDefault(); history.back(); });
+      }
+
+      // Confirm before deleting, and return to the same list view afterwards.
+      const form = document.getElementById("delete-form");
+      if (form) {
+        if (fromList) form.elements.next.value = ref.pathname + ref.search;
+        form.addEventListener("submit", (e) => {
+          const name = {{ (device.display_name or device.ip or device.mac or "this device")|tojson if device else '""' }};
+          if (!confirm(`Delete ${name}? This can't be undone.`)) e.preventDefault();
+        });
       }
     })();
   </script>

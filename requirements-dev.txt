@@ -99,6 +99,10 @@ python-dotenv==1.2.4
     # via
     #   -c requirements.txt
     #   pydantic-settings
+python-multipart==0.0.37
+    # via
+    #   -c requirements.txt
+    #   home-net-inventory (pyproject.toml)
 sqlalchemy==2.1.10
     # via
     #   -c requirements.txt

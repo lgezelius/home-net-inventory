@@ -1,6 +1,9 @@
 from fastapi import FastAPI, HTTPException, Request, Query, Depends
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import Form
+from datetime import timedelta
+from urllib.parse import urlencode, urlsplit
 from contextlib import asynccontextmanager
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
@@ -21,6 +24,10 @@ from .config import settings
 from .scanner import run_nmap_discovery
 from . import mdns_records
 from zeroconf import Zeroconf, ServiceBrowser
+
+
+# Devices not seen for this long are "inactive": hidden from the device list by default.
+INACTIVE_AFTER = timedelta(days=30)
 
 
 def _compact_legacy_mdns_records(SessionLocal) -> None:
@@ -338,15 +345,26 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "googlecast_info": d.googlecast_info,
             "first_seen": _dt_iso(d.first_seen),
             "last_seen": _dt_iso(d.last_seen),
+            "inactive": _is_inactive(d),
         }
+
+    def _is_inactive(d: Device) -> bool:
+        if d.last_seen is None:
+            return True
+        seen = d.last_seen if d.last_seen.tzinfo else d.last_seen.replace(tzinfo=timezone.utc)
+        return _utcnow() - seen > INACTIVE_AFTER
 
     def _serialize_devices(
         db: Session,
         limit: int | None = None,
         sort: str = "ip",
         direction: str = "asc",
+        include_inactive: bool = True,
     ) -> list[dict[str, object]]:
-        devices = _sort_devices(list(db.scalars(select(Device)).all()), sort, direction)
+        devices = list(db.scalars(select(Device)).all())
+        if not include_inactive:
+            devices = [d for d in devices if not _is_inactive(d)]
+        devices = _sort_devices(devices, sort, direction)
         if limit and limit > 0:
             devices = devices[:limit]
         return [_device_to_dict(d) for d in devices]
@@ -882,9 +900,15 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         partial: bool = False,
         sort: Literal["name", "ip", "mac"] = "ip",
         direction: Literal["asc", "desc"] = Query("asc", alias="dir"),
+        inactive: bool = False,
+        deleted: str | None = None,
     ):
-        devices = _serialize_devices(db, limit=limit, sort=sort, direction=direction)
-        total_devices = db.scalar(select(func.count()).select_from(Device))
+        devices = _serialize_devices(
+            db, limit=limit, sort=sort, direction=direction, include_inactive=inactive
+        )
+        all_devices = db.scalars(select(Device)).all()
+        total_devices = len(all_devices)
+        inactive_count = sum(1 for d in all_devices if _is_inactive(d))
         scan_status = _ui_scan_status()
         template_name = "devices_table.html" if partial else "devices.html"
         return templates.TemplateResponse(
@@ -895,6 +919,10 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "limit": limit,
                 "sort": sort,
                 "dir": direction,
+                "inactive": inactive,
+                "inactive_count": inactive_count,
+                "inactive_days": INACTIVE_AFTER.days,
+                "deleted": deleted,
                 "count": len(devices),
                 "total": total_devices or 0,
                 "title": "Devices",
@@ -945,6 +973,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "title": device.get("display_name") or device.get("ip") or device.get("mac") or "Device",
                 "device": device,
                 "randomized_mac": _is_randomized_mac(d.mac),
+                "inactive_days": INACTIVE_AFTER.days,
                 "hardware_ids": [
                     {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
                     for h in mdns_records.hardware_ids(srv)
@@ -959,6 +988,37 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             }
         )
         return templates.TemplateResponse(request, "device_detail.html", context)
+
+    def _same_origin(request: Request) -> bool:
+        # Block cross-site form posts (no auth on this app, so this is the CSRF guard).
+        origin = request.headers.get("origin") or request.headers.get("referer")
+        if not origin:
+            return True
+        return urlsplit(origin).netloc == request.headers.get("host")
+
+    @app.post("/ui/devices/{device_id}/delete")
+    def ui_delete_device(
+        request: Request,
+        device_id: int,
+        next_url: str = Form("/ui/devices", alias="next"),
+        db: Session = Depends(get_db),
+    ):
+        if not _same_origin(request):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        d = db.scalar(select(Device).where(Device.id == device_id))
+        if not d:
+            raise HTTPException(status_code=404, detail="device not found")
+        name = d.display_name or d.ip or d.mac or f"device {device_id}"
+        db.delete(d)
+        db.commit()
+
+        # Return to the list the user came from (keeping sort/filter), with a notice.
+        parts = urlsplit(next_url)
+        if parts.scheme or parts.netloc or parts.path != "/ui/devices":
+            parts = urlsplit("/ui/devices")
+        query = [kv for kv in parts.query.split("&") if kv and not kv.startswith(("deleted=", "partial="))]
+        query.append(urlencode({"deleted": name}))
+        return RedirectResponse(f"/ui/devices?{'&'.join(query)}", status_code=303)
 
     return app
 
