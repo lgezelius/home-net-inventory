@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base, add_missing_columns
 from .models import Device, Interface
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple, samsung, lg, merge
+from . import mdns_records, matter, vendors, manufacturer, device_info, fingerprint, homeassistant, apple, samsung, lg, merge, smartthings
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -43,6 +43,8 @@ def _is_id_like(name: object) -> bool:
     """
     if not isinstance(name, str):
         return False
+    if smartthings.is_hub_id_name(name):
+        return True
     head = name.split(".", 1)[0].strip()
     return bool(_ID_CHARS.fullmatch(head)) and len(re.sub(r"[ \-]", "", head)) >= 12
 
@@ -307,6 +309,16 @@ def _apply_identity(device: Device, hostname: str | None = None) -> bool:
         return changed  # a dedicated Home Assistant host is named after its hostname
     if _is_apple(device):
         return _apply_apple_identity(device) or changed
+    hub = smartthings.detect(device.mdns_srv)
+    if hub:
+        # Its name is only in the SmartThings cloud; the model is the best name on the LAN.
+        before = (device.display_name, device.friendly_name, device.device_name)
+        device.device_name = hub["model"]
+        if _is_id_like(device.friendly_name):
+            device.friendly_name = None
+        if not device.friendly_name:
+            device.display_name = hub["model"]
+        return before != (device.display_name, device.friendly_name, device.device_name) or changed
     return _apply_receiver_identity(device) or changed
 
 
@@ -1309,6 +1321,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
         device = _device_to_dict(d, _proxmox_nodes(db))
         srv = device.get("mdns_srv") or []
+        st_hub = smartthings.detect(srv)
         types_with_srv = {r.get("service_type") for r in srv if isinstance(r, dict)}
         services = [
             {
@@ -1369,7 +1382,16 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 "hardware_ids": [
                     {**h, "label": SERVICE_LABELS.get(_service_key(h["service_type"]), h["service_type"])}
                     for h in mdns_records.hardware_ids(srv)
+                ] + [
+                    {"key": key, "value": value, "label": "SmartThings"}
+                    for key, value in (("Hub ID", (st_hub or {}).get("hub_id")), ("Hub EUI", (st_hub or {}).get("eui")))
+                    if value
                 ],
+                "matter_controller": (
+                    "Home Assistant's Matter controller (Matter Server)"
+                    if (device["home_assistant"] or {}).get("matter_controller")
+                    else "the SmartThings hub's Matter controller" if st_hub else None
+                ),
                 "services": services,
                 "other_service_types": other_types,
                 "raw_json": raw_json if len(raw_json) <= 100_000 else None,

@@ -307,8 +307,8 @@
   {% set m = matter %}
   <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
     <h2 class="text-sm font-semibold text-slate-300 mb-2">Matter</h2>
-    {% if ha and ha.matter_controller %}
-    <p class="text-xs text-slate-400 mb-2">This is Home Assistant's Matter controller (Matter Server), not a Matter device.</p>
+    {% if matter_controller %}
+    <p class="text-xs text-slate-400 mb-2">This is {{ matter_controller }}, not a Matter device.</p>
     {% endif %}
     <div class="grid gap-x-8 lg:grid-cols-2">
       <dl class="divide-y divide-slate-800">

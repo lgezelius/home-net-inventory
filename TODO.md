@@ -36,7 +36,15 @@ Ideas only, not commitments. Each reads from a device or service already on the 
 5. **Kasa/Tapo plugs:** they hold the names set in the TP-Link app.
    - Newer firmware needs TP-Link account credentials for local access, which makes this less
      attractive.
-6. **Netgear Orbi:** attached-device list with wired/wireless and which satellite.
+6. **SmartThings:** names that exist only in the SmartThings cloud.
+   - The hub announces only its IDs on the LAN. Its name ("Home Hub") and the names of the
+     Zigbee/Z-Wave devices behind it are only in the cloud API (`api.smartthings.com`), which also
+     gives firmware, IP and MAC.
+   - It's a cloud call to Samsung and needs a token. Personal access tokens created since late 2024
+     may expire after 24 hours, and long-term access needs an OAuth app. Check this before deciding.
+   - Home Assistant's device registry (1) may already have the hub as "Home Hub" through its
+     SmartThings integration. If so, that covers this without a SmartThings token.
+7. **Netgear Orbi:** attached-device list with wired/wireless and which satellite.
    - Needs the admin password, and OpenWrt (2) covers the same ground. Lowest priority.
 
 ## Deferred

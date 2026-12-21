@@ -41,6 +41,8 @@ def identifiers(device: Device) -> dict[tuple[str, str], str]:
                 out[("hap-id", txt["id"])] = f"HomeKit ID {txt['id']}"
             if label and _HAP_SUFFIX.search(label):
                 out[("hap-name", label)] = f"HomeKit accessory “{label}”"
+        elif st == "_smartthings._tcp.local." and txt.get("id"):
+            out[("st-eui", txt["id"])] = f"SmartThings Hub EUI {txt['id']}"
         elif st == "_matter._tcp.local." and label:
             out[("matter", label)] = f"Matter node {label}"
     for h in mdns_records.hardware_ids(device.mdns_srv):
