@@ -53,7 +53,12 @@
         {{ field("Hostname", d.hostname) }}
         {{ field("MAC", d.mac, mono=True,
                  sub=("Randomized (private) address" if randomized_mac else None)) }}
-        {{ field("MAC vendor", d.vendor) }}
+        {{ field("MAC vendor", d.vendor,
+                 sub=("Randomized MACs have no registered vendor" if randomized_mac and not d.vendor else None)) }}
+        {% if d.likely_manufacturer %}
+          {{ field("Likely manufacturer", d.likely_manufacturer.name,
+                   sub=("From " ~ d.likely_manufacturer.reason ~ (" (weak signal)" if d.likely_manufacturer.strength == "weak" else ""))) }}
+        {% endif %}
         {% for h in hardware_ids %}
           {{ field("Hardware ID", h.value, mono=True, sub=(h.label ~ " · " ~ h.key)) }}
         {% endfor %}

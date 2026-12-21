@@ -22,7 +22,7 @@ from .db import make_engine, make_sessionmaker, Base
 from .models import Device
 from .config import settings
 from .scanner import run_nmap_discovery
-from . import mdns_records, matter, vendors
+from . import mdns_records, matter, vendors, manufacturer
 from zeroconf import Zeroconf, ServiceBrowser
 
 
@@ -30,12 +30,21 @@ from zeroconf import Zeroconf, ServiceBrowser
 INACTIVE_AFTER = timedelta(days=30)
 
 
-_MAC_LIKE = re.compile(r"[0-9A-F]{12}", re.IGNORECASE)
+_ID_CHARS = re.compile(r"[0-9A-F \-]+", re.IGNORECASE)
 
 
-def _is_mac_like(name: object) -> bool:
-    """Names that are just a MAC in hex, e.g. Matter hostnames like '105A95848FA1'."""
-    return isinstance(name, str) and bool(_MAC_LIKE.fullmatch(name.strip().removesuffix(".local").removesuffix(".")))
+def _is_id_like(name: object) -> bool:
+    """Names that are just an identifier, not something a person would call the device.
+
+    Covers MAC-style hostnames ('105A95848FA1', used by Matter devices) and names
+    derived from ID-only service instances ('9F2910D336C0C4B8 0000000000000001.
+    matter. tcp.local', '1AB05C70 EFD5 4789 ... rp tunnel. tcp.local'): only hex
+    digits, spaces and dashes before the first dot, at least 12 hex digits.
+    """
+    if not isinstance(name, str):
+        return False
+    head = name.split(".", 1)[0].strip()
+    return bool(_ID_CHARS.fullmatch(head)) and len(re.sub(r"[ \-]", "", head)) >= 12
 
 
 def _compact_legacy_mdns_records(SessionLocal) -> None:
@@ -65,7 +74,7 @@ def _compact_legacy_mdns_records(SessionLocal) -> None:
 
 
 def _fill_vendors_and_fix_names(SessionLocal) -> None:
-    """Fill vendors nmap missed and replace MAC-like names (idempotent)."""
+    """Fill vendors nmap missed and replace ID-like names (idempotent)."""
     db = SessionLocal()
     try:
         vendors_filled = names_fixed = 0
@@ -75,19 +84,83 @@ def _fill_vendors_and_fix_names(SessionLocal) -> None:
                 if v:
                     device.vendor = v
                     vendors_filled += 1
-            if any(_is_mac_like(n) for n in (device.display_name, device.device_name, device.friendly_name)):
-                if _is_mac_like(device.device_name):
+            if any(_is_id_like(n) for n in (device.display_name, device.device_name, device.friendly_name)):
+                if _is_id_like(device.device_name):
                     device.device_name = None
-                if _is_mac_like(device.friendly_name):
+                if _is_id_like(device.friendly_name):
                     device.friendly_name = None
-                if _is_mac_like(device.display_name):
+                if _is_id_like(device.display_name):
                     device.display_name = device.friendly_name or device.device_name or device.hostname
                 names_fixed += 1
         db.commit()
         if vendors_filled or names_fixed:
-            print(f"Filled {vendors_filled} vendors; fixed {names_fixed} MAC-like names", flush=True)
+            print(f"Filled {vendors_filled} vendors; fixed {names_fixed} ID-like names", flush=True)
     finally:
         db.close()
+
+
+# Name derivation from mDNS data (pure functions).
+
+_HEXISH_TAIL = re.compile(r"[0-9a-f]{16,}$", re.IGNORECASE)
+
+def _service_instance_to_friendly(instance: str) -> str:
+    # Example: "Google-Nest-Mini-9770..._googlecast._tcp.local." -> "Google Nest Mini"
+    s = instance
+    s = s.rstrip(".")
+    # Drop the service type suffix if present
+    for suffix in (
+        "._googlecast._tcp.local",
+        "._hap._tcp.local",
+        "._airplay._tcp.local",
+        "._raop._tcp.local",
+        "._companion-link._tcp.local",
+        "._rdlink._tcp.local",
+        "._remotepairing._tcp.local",
+        "._rfb._tcp.local",
+    ):
+        if s.lower().endswith(suffix):
+            s = s[: -len(suffix)]
+            break
+    # Remove long hex-ish tail after a dash
+    if "-" in s:
+        head, tail = s.rsplit("-", 1)
+        if _HEXISH_TAIL.match(tail):
+            s = head
+    # Replace separators with spaces
+    s = s.replace("_", " ").replace("-", " ").strip()
+    return s
+
+def _server_to_hostname(server: str | None) -> str | None:
+    if not server:
+        return None
+    s = server.rstrip(".")
+    # Most are like "Larrys-iPhone.local." or "Sucia.local."
+    if s.lower().endswith(".local"):
+        s = s[: -len(".local")]
+    s = s.strip()
+    if not s:
+        return None
+    # Filter out very machine-id-ish hostnames
+    if len(s) >= 24 and re.fullmatch(r"[0-9a-f\-]{24,}", s, flags=re.IGNORECASE):
+        return None
+    return s
+
+def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
+    # Prefer a real hostname, otherwise derive from best-looking instance name.
+    # ID-like hostnames (Matter devices use their MAC) say nothing, so skip them.
+    if hostname and not _is_id_like(hostname):
+        return hostname
+    best: str | None = None
+    for inst in instances:
+        cand = _service_instance_to_friendly(inst)
+        if not cand:
+            continue
+        # Prefer names that don't look like UUIDs/hex blobs
+        if re.fullmatch(r"[0-9a-f\-]{16,}", cand, flags=re.IGNORECASE) or _is_id_like(cand):
+            continue
+        if best is None or len(cand) > len(best):
+            best = cand
+    return best
 
 
 def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> FastAPI:
@@ -368,7 +441,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         return present + missing
 
     def _device_to_dict(d: Device) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "id": d.id,
             "mac": d.mac,
             "vendor": d.vendor,
@@ -387,6 +460,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             "last_seen": _dt_iso(d.last_seen),
             "inactive": _is_inactive(d),
         }
+        out["likely_manufacturer"] = manufacturer.likely_manufacturer(out)
+        return out
 
     def _is_inactive(d: Device) -> bool:
         if d.last_seen is None:
@@ -450,67 +525,6 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             if out[k] is not None and len(out[k]) > 256:
                 out[k] = out[k][:256]
         return out
-
-    _HEXISH_TAIL = re.compile(r"[0-9a-f]{16,}$", re.IGNORECASE)
-
-    def _service_instance_to_friendly(instance: str) -> str:
-        # Example: "Google-Nest-Mini-9770..._googlecast._tcp.local." -> "Google Nest Mini"
-        s = instance
-        s = s.rstrip(".")
-        # Drop the service type suffix if present
-        for suffix in (
-            "._googlecast._tcp.local",
-            "._hap._tcp.local",
-            "._airplay._tcp.local",
-            "._raop._tcp.local",
-            "._companion-link._tcp.local",
-            "._rdlink._tcp.local",
-            "._remotepairing._tcp.local",
-            "._rfb._tcp.local",
-        ):
-            if s.lower().endswith(suffix):
-                s = s[: -len(suffix)]
-                break
-        # Remove long hex-ish tail after a dash
-        if "-" in s:
-            head, tail = s.rsplit("-", 1)
-            if _HEXISH_TAIL.match(tail):
-                s = head
-        # Replace separators with spaces
-        s = s.replace("_", " ").replace("-", " ").strip()
-        return s
-
-    def _server_to_hostname(server: str | None) -> str | None:
-        if not server:
-            return None
-        s = server.rstrip(".")
-        # Most are like "Larrys-iPhone.local." or "Sucia.local."
-        if s.lower().endswith(".local"):
-            s = s[: -len(".local")]
-        s = s.strip()
-        if not s:
-            return None
-        # Filter out very machine-id-ish hostnames
-        if len(s) >= 24 and re.fullmatch(r"[0-9a-f\-]{24,}", s, flags=re.IGNORECASE):
-            return None
-        return s
-
-    def _pick_best_name(hostname: str | None, instances: list[str]) -> str | None:
-        # Prefer a real hostname, otherwise derive from best-looking instance name.
-        # MAC-like hostnames (Matter devices use their MAC) say nothing, so skip them.
-        if hostname and not _is_mac_like(hostname):
-            return hostname
-        best: str | None = None
-        for inst in instances:
-            cand = _service_instance_to_friendly(inst)
-            if not cand:
-                continue
-            # Prefer names that don't look like UUIDs/hex blobs
-            if re.fullmatch(r"[0-9a-f\-]{16,}", cand, flags=re.IGNORECASE):
-                continue
-            if best is None or len(cand) > len(best):
-                best = cand
-        return best
 
     def collect_mdns_signals(timeout_seconds: int = 6) -> dict[str, dict[str, object]]:
         """Collect best-effort mDNS identity/type signals.
@@ -703,12 +717,12 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
         # Update last-known mDNS identity/type signals on the Device.
         if mdns:
             best_name = mdns.get("best_name")
-            if _is_mac_like(best_name):
+            if _is_id_like(best_name):
                 best_name = None
             txt = mdns.get("txt") if isinstance(mdns.get("txt"), dict) else {}
             model_name, friendly_name = _mdns_device_and_friendly(txt, best_name if isinstance(best_name, str) else None)
-            model_name = None if _is_mac_like(model_name) else model_name
-            friendly_name = None if _is_mac_like(friendly_name) else friendly_name
+            model_name = None if _is_id_like(model_name) else model_name
+            friendly_name = None if _is_id_like(friendly_name) else friendly_name
             if isinstance(best_name, str) and best_name:
                 if not device.mdns_name:
                     device.mdns_name = best_name
@@ -730,7 +744,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             )
             if preferred_display:
                 device.display_name = preferred_display
-            elif _is_mac_like(device.display_name) and hostname:
+            elif _is_id_like(device.display_name) and hostname:
                 device.display_name = hostname
             # One entry per service (latest port/TXT), expiring after 30 days unseen.
             stored_srv = device.mdns_srv or []

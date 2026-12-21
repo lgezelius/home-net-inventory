@@ -105,12 +105,16 @@ def test_matter_panel_on_detail_page(client):
     assert "subtypes: _CM, _L176, _S0, _T256, _V4488" in text
 
 
-def test_scan_uses_hostname_instead_of_mac_like_mdns_name(monkeypatch, client, prefix_file):
+def test_scan_uses_hostname_instead_of_id_like_mdns_name(monkeypatch, client, prefix_file):
     from app.scanner import ScanHost
+    import app.main as main
 
     host = ScanHost(ip="192.168.1.143", hostname="S505.lan", mac="10:5A:95:84:8F:A1", vendor=None)
+    instances = sorted({r["instance"] for r in _matter_srv()})
+    best = main._pick_best_name("105A95848FA1", instances)
+    assert best is None  # every candidate is an ID, so there's no usable mDNS name
     mdns = {"192.168.1.143": {"hostname": "105A95848FA1", "service_types": ["_matter._tcp.local."],
-                              "instances": [], "srv": _matter_srv()[:2], "txt": {}, "best_name": "105A95848FA1"}}
+                              "instances": instances, "srv": _matter_srv(), "txt": {}, "best_name": best}}
     monkeypatch.setattr("app.main.run_nmap_discovery", lambda cidr: [host])
     monkeypatch.setattr("app.main.collect_mdns_signals", lambda timeout_seconds=6: mdns)
     client.app.state.background_scanner_enabled = False
@@ -122,7 +126,7 @@ def test_scan_uses_hostname_instead_of_mac_like_mdns_name(monkeypatch, client, p
     assert d["vendor"] == "TP-Link Systems"  # nmap gave none; filled from the prefix list
 
 
-def test_startup_fills_vendors_and_fixes_mac_like_names(tmp_path, prefix_file):
+def test_startup_fills_vendors_and_fixes_id_like_names(tmp_path, prefix_file):
     from sqlalchemy import select
     from app.db import make_engine, make_sessionmaker, Base
     from app.main import _fill_vendors_and_fix_names
@@ -145,5 +149,41 @@ def test_startup_fills_vendors_and_fixes_mac_like_names(tmp_path, prefix_file):
             assert d.device_name is None and d.friendly_name is None
             assert d.mdns_name == "105A95848FA1"  # raw mDNS signal is kept
             assert d.last_seen.replace(tzinfo=timezone.utc) == seen
+    finally:
+        engine.dispose()
+
+
+def test_id_like_names():
+    from app.main import _is_id_like
+
+    for name in ("105A95848FA1", "9F2910D336C0C4B8 0000000000000001. matter. tcp.local",
+                 "1AB05C70 EFD5 4789 BCA3 6DA38F3462A3. rp tunnel. tcp.local",
+                 "B422CD96-DDCC-4110-BF1A-AD87B6E5A843"):
+        assert _is_id_like(name), name
+    for name in ("S505.lan", "HP28C5C8CE4B6C", "Kitchen-iPad", "Living Room Stereo", "EP25-73AE.lan",
+                 "DEADBEEF", None):
+        assert not _is_id_like(name), name
+
+
+def test_startup_repairs_names_built_from_instance_ids(tmp_path):
+    from sqlalchemy import select
+    from app.db import make_engine, make_sessionmaker, Base
+    from app.main import _fill_vendors_and_fix_names
+
+    bad = "9F2910D336C0C4B8 0000000000000001. matter. tcp.local"
+    engine = make_engine(f"sqlite+pysqlite:///{tmp_path / 'inv.db'}")
+    try:
+        Base.metadata.create_all(engine)
+        SessionLocal = make_sessionmaker(engine)
+        with SessionLocal() as db:
+            db.add(Device(mac="10:5A:95:84:8F:A1", hostname="S505.lan", display_name=bad, device_name=bad,
+                          friendly_name=bad))
+            db.add(Device(mac="54:60:09:C0:58:04", hostname="Chromecast-Audio-5804.lan",
+                          display_name="Living Room Stereo", mdns_name="Chromecast-Audio-0123456789abcdef0123"))
+            db.commit()
+        _fill_vendors_and_fix_names(SessionLocal)
+        with SessionLocal() as db:
+            names = {d.mac: d.display_name for d in db.scalars(select(Device))}
+        assert names == {"10:5A:95:84:8F:A1": "S505.lan", "54:60:09:C0:58:04": "Living Room Stereo"}
     finally:
         engine.dispose()

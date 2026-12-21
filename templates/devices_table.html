@@ -92,7 +92,15 @@
             {% endif %}
           </td>
           <td class="px-4 py-3 text-sm font-mono text-slate-200">{{ d.mac or "—" }}</td>
-          <td class="px-4 py-3 text-sm text-slate-200">{{ d.vendor or "—" }}</td>
+          <td class="px-4 py-3 text-sm text-slate-200">
+            {% set lm = d.likely_manufacturer %}
+            {% if d.vendor %}{{ d.vendor }}{% elif not lm %}—{% endif %}
+            {% if lm %}
+            <div class="{{ 'text-xs text-slate-400' if d.vendor else 'italic text-slate-300' }}" title="Likely manufacturer, from {{ lm.reason }}">
+              {% if d.vendor %}likely {{ lm.name }}{% else %}{{ lm.name }} <span class="text-xs not-italic text-slate-500">(likely)</span>{% endif %}
+            </div>
+            {% endif %}
+          </td>
           <td class="px-4 py-3 text-sm text-slate-200">
             {% if d.last_seen %}
             <span data-dt="{{ d.last_seen }}">{{ d.last_seen }}</span>
