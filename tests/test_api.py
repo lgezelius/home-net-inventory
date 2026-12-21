@@ -20,3 +20,28 @@ def test_device_detail_404(client):
     r = client.get("/devices/999999")
     assert r.status_code == 404
     assert r.json()["detail"] == "device not found"
+
+def test_ui_refresh_url_omits_limit_when_unset(client):
+    r = client.get("/ui/devices")
+    assert r.status_code == 200
+    assert "limit=None" not in r.text
+    assert 'hx-get="/ui/devices?partial=1"' in r.text
+
+
+def test_ui_refresh_url_keeps_limit_when_set(client):
+    r = client.get("/ui/devices?limit=5")
+    assert r.status_code == 200
+    assert "/ui/devices?partial=1&amp;limit=5" in r.text or "/ui/devices?partial=1&limit=5" in r.text
+
+
+def test_file_sqlite_uses_wal_and_busy_timeout(tmp_path):
+    from sqlalchemy import text
+    from app.db import make_engine
+
+    engine = make_engine(f"sqlite+pysqlite:///{tmp_path / 'inv.db'}")
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(text("PRAGMA journal_mode")).scalar().lower() == "wal"
+            assert conn.execute(text("PRAGMA busy_timeout")).scalar() == 15000
+    finally:
+        engine.dispose()

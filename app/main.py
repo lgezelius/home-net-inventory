@@ -735,6 +735,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                             h.vendor,
                             mdns=mdns_by_ip.get(h.ip),
                         )
+                        # Commit per device so the write lock is never held across
+                        # nmap runs or network fetches (keeps the UI responsive).
+                        db.commit()
                         scan_summary["devices_upserted"] += 1
                 db.commit()
                 _write_debug_json(f"{scan_tag}-summary.json", scan_summary)
