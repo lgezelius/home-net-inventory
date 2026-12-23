@@ -1,0 +1,29 @@
+{# Header scan widget. Polls itself: every 2s while a scan runs, every 30s otherwise
+   (so a scheduled scan starting in the background shows up too). #}
+{% set s = scan_status or {} %}
+<div id="scan-status" class="flex items-center gap-3"
+     hx-get="/ui/scan-status?was_running={{ 1 if s.running else 0 }}"
+     hx-trigger="every {{ '2s' if s.running else '30s' }}"
+     hx-swap="outerHTML">
+  {% if s.running %}
+    <span class="inline-flex items-center gap-2 rounded-md bg-emerald-900/50 border border-emerald-600 px-3 py-1 text-sm text-emerald-100"
+          title="Started {{ s.last_started or '' }}">
+      <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+      Scanning{% if s.phase %} · {{ s.phase }}{% endif %}{% if s.elapsed %} · {{ s.elapsed }}{% endif %}
+    </span>
+  {% else %}
+    <span class="text-xs text-slate-400 text-right leading-tight">
+      {% if just_finished %}
+        <span class="text-emerald-300">Scan finished</span>{% if s.last_devices_seen is not none %} · {{ s.last_devices_seen }} devices seen{% endif %}
+      {% elif s.last_finished %}
+        Last scan <span data-dt="{{ s.last_finished }}">{{ s.last_finished }}</span>
+      {% endif %}
+      {% if s.last_error %}<span class="block text-red-300" title="{{ s.last_error }}">Last scan failed</span>{% endif %}
+    </span>
+    <button type="button"
+      class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-100 hover:border-slate-500 hover:bg-slate-700"
+      hx-post="/ui/scan" hx-target="#scan-status" hx-swap="outerHTML">
+      Scan now
+    </button>
+  {% endif %}
+</div>

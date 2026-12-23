@@ -26,6 +26,16 @@
   {% else %}
   {% set d = device %}
 
+  <div id="scan-finished-notice" hidden
+       class="rounded-md border border-sky-700 bg-sky-900/30 px-4 py-2 text-sm text-sky-100">
+    A scan just finished. <a href="" class="underline" onclick="location.reload(); return false;">Reload</a> to see what changed.
+  </div>
+  <script>
+    document.body.addEventListener("scan-finished", () => {
+      document.getElementById("scan-finished-notice").hidden = false;
+    });
+  </script>
+
   {% if notice %}
   <div id="notice" class="rounded-md border border-emerald-700 bg-emerald-900/30 px-4 py-2 text-sm text-emerald-100">{{ notice }}</div>
   {% endif %}

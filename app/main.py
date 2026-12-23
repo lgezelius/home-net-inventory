@@ -1108,10 +1108,28 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
         return device
 
+    def _set_phase(text: str | None) -> None:
+        app.state.scan_state["phase"] = text
+
     def do_scan() -> bool:
         if not app.state.scan_lock.acquire(blocking=False):
             return False
+        _run_locked_scan()
+        return True
 
+    def start_scan_in_background() -> bool:
+        """Start a scan in a thread unless one is running. The lock is taken here, so the
+        caller can report "running" right away. Returns False if a scan was already running."""
+        if not app.state.scan_lock.acquire(blocking=False):
+            return False
+        app.state.scan_state["running"] = True
+        app.state.scan_state["last_started"] = _utcnow()
+        _set_phase("Starting")
+        threading.Thread(target=_run_locked_scan, daemon=True).start()
+        return True
+
+    def _run_locked_scan() -> None:
+        """Run one scan. The caller holds scan_lock; it's released here."""
         try:
             app.state.scan_state["running"] = True
             app.state.scan_state["last_error"] = None
@@ -1124,6 +1142,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             try:
                 mdns_by_ip: dict[str, dict[str, object]] = {}
                 if settings.enable_mdns:
+                    _set_phase("Listening for mDNS announcements")
                     # Allow monkeypatching via module attribute in tests.
                     collect_fn = getattr(sys.modules[__name__], "collect_mdns_signals", collect_mdns_signals)
                     data = collect_fn(timeout_seconds=6)
@@ -1140,6 +1159,7 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 }
                 seen_ids: list[int] = []
                 for cidr in settings.cidr_list():
+                    _set_phase(f"Pinging {cidr}")
                     hosts = run_nmap_discovery(cidr)
 
                     # Debug: write the parsed nmap results (hosts list). Raw nmap XML is not available here
@@ -1154,7 +1174,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                     )
                     scan_summary["nmap_hosts"][cidr] = len(hosts)
 
-                    for h in hosts:
+                    for n, h in enumerate(hosts, 1):
+                        _set_phase(f"Updating devices on {cidr} ({n}/{len(hosts)})")
                         normalized_mac = _normalize_mac(h.mac)
                         if not normalized_mac:
                             mdns = mdns_by_ip.get(h.ip, {})
@@ -1184,7 +1205,9 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 db.commit()
                 # New devices get probed in the scan that finds them; others once per interval.
                 if settings.enable_fingerprint and seen_ids:
+                    _set_phase("Probing ports")
                     scan_summary["fingerprinted"] = fingerprint_devices(db, seen_ids)
+                app.state.scan_state["last_devices_seen"] = len(seen_ids)
                 _write_debug_json(f"{scan_tag}-summary.json", scan_summary)
                 # Keep a lightweight record of mac-less hosts in memory for visibility via /scan/status
                 app.state.scan_state["last_macless_hosts"] = scan_summary["macless_hosts"]
@@ -1197,9 +1220,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
             _write_debug_text(f"{_utcnow().strftime('%Y%m%d-%H%M%S')}-error.txt", str(e))
         finally:
             app.state.scan_state["running"] = False
+            _set_phase(None)
             app.state.scan_lock.release()
-
-        return True
 
     @app.post("/scan")
     def trigger_scan(sync: bool = Query(False)):
@@ -1215,13 +1237,8 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
                 raise HTTPException(status_code=409, detail="Scan already running")
             return {"ok": True, "mode": "sync"}
 
-        # Refuse to launch another async scan if one is already running.
-        if not app.state.scan_lock.acquire(blocking=False):
+        if not start_scan_in_background():
             raise HTTPException(status_code=409, detail="Scan already running")
-        # Release immediately; the background thread will acquire before scanning.
-        app.state.scan_lock.release()
-
-        threading.Thread(target=do_scan, daemon=True).start()
         return {"ok": True, "mode": "async"}
 
     @app.get("/", include_in_schema=False)
@@ -1257,12 +1274,52 @@ def create_app(*, start_scanner: bool = True, db_url: str | None = None) -> Fast
 
     def _ui_scan_status() -> dict[str, object]:
         st = app.state.scan_state
+        running = bool(st.get("running"))
+        elapsed = None
+        if running and st.get("last_started"):
+            secs = max(0, int((_utcnow() - st["last_started"]).total_seconds()))
+            elapsed = f"{secs // 60}:{secs % 60:02d}"
+        last_finished = st.get("last_finished")
+        if last_finished is None:
+            # After a restart there's no record in memory; the newest sighting is close enough.
+            with SessionLocal() as db:
+                last_finished = db.scalar(select(func.max(Device.last_seen)))
         return {
-            "running": bool(st.get("running")),
+            "running": running,
+            "phase": st.get("phase"),
+            "elapsed": elapsed,
             "last_started": _dt_iso(st.get("last_started")),
-            "last_finished": _dt_iso(st.get("last_finished")),
+            "last_finished": _dt_iso(last_finished),
+            "last_devices_seen": st.get("last_devices_seen"),
             "last_error": st.get("last_error"),
         }
+
+    @app.get("/ui/scan-status", response_class=HTMLResponse)
+    def ui_scan_status(request: Request, was_running: bool = False):
+        status = _ui_scan_status()
+        just_finished = was_running and not status["running"]
+        resp = templates.TemplateResponse(
+            request, "scan_status.html", {"scan_status": status, "just_finished": just_finished}
+        )
+        if just_finished:
+            # Lets the page refresh what the scan changed (the device list reloads its table).
+            resp.headers["HX-Trigger"] = "scan-finished"
+        return resp
+
+    @app.post("/ui/scan", response_class=HTMLResponse)
+    def ui_start_scan(request: Request):
+        if not _same_origin(request):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        started = start_scan_in_background()  # if one is already running, just show it
+        status = _ui_scan_status()
+        # A scan with little to do can finish before this response is sent.
+        just_finished = started and not status["running"]
+        resp = templates.TemplateResponse(
+            request, "scan_status.html", {"scan_status": status, "just_finished": just_finished}
+        )
+        if just_finished:
+            resp.headers["HX-Trigger"] = "scan-finished"
+        return resp
 
     def _is_randomized_mac(mac: str | None) -> bool:
         # Locally administered bit set: the 2nd hex digit is 2, 6, A or E.
