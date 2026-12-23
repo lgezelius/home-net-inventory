@@ -1,5 +1,26 @@
 # To do
 
+## Review on or after 2027-01-21: Apple Wi-Fi Sync entries
+
+Larry's iPhone 16 Pro has 9 Apple Wi-Fi Sync (`_apple-mobdev2`) entries. The instance name embeds
+the Wi-Fi MAC (`62:cd:5d:76:9a:18@fe80::…-supportsRP-26`), so each private-address change or iOS
+version bump (`-24` → `-26`) became a new entry. Only one is current. The other 8 are
+pre-compaction leftovers with placeholder dates (last seen 2026-12-21 06:04), due to expire under
+the 30-day rule around 2027-01-20.
+
+When reviewing:
+
+- **Expiry:** check that the leftovers expired, and whether new entries piled up since
+  (from private-address rotation).
+- **Unexplained MACs:** some of the old entries don't look like the phone's private addresses:
+  `34:98:B5:B4:AF:6A` is Netgear, and `34:98:5D:…` and `34:CD:5D:…` differ from the current
+  MAC only in the first byte. They may have been misattributed before the compaction.
+- **Options considered:**
+  - leave it as is;
+  - collapse to one entry per device;
+  - keep one entry for display plus a list of past Wi-Fi Sync MACs, fed into merge suggestions as
+    a strong randomized-MAC signal. Recommended earlier.
+
 ## Proxmox VE API: exact guest details
 
 A scan can only tell that a BC:24:11 MAC belongs to a Proxmox VE guest. It can't
